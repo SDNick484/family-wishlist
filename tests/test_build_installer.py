@@ -131,3 +131,16 @@ class TestTemplate:
         apk = re.search(r"apk add --no-cache (.+?) >", self.template).group(1).split()
         for pkg in ("py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "py3-pillow"):
             assert pkg in apk
+
+    def test_log_rotation_is_installed_and_crond_runs(self):
+        block = re.search(r"# ---- BEGIN log rotation.*?# ---- END log rotation ----", self.template, re.S).group(0)
+        apk = re.search(r"apk add --no-cache (.+?) >", self.template).group(1).split()
+        assert "logrotate" in apk
+        conf = re.search(r"<<'LOGROTATE_EOF'\n(.*?)\nLOGROTATE_EOF", block, re.S).group(1)
+        assert conf.startswith("/var/log/wishlist.log {")
+        for directive in ("weekly", "rotate 4", "compress", "missingok", "notifempty", "copytruncate"):
+            assert re.search(rf"^\s+{directive}$", conf, re.M)
+        assert "rc-update add crond default" in block and "rc-service crond start" in block
+        # a crond that is already running, or cannot start, must not abort the installer (set -e)
+        assert "rc-service crond status" in block
+        assert "/etc/conf.d/wishlist" not in block and "/var/lib/wishlist" not in block

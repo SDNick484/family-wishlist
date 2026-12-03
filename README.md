@@ -56,6 +56,9 @@ place on start-up. Values from `deploy.env` are only used when `/etc/conf.d/wish
 
 Logs: `tail -f /var/log/wishlist.log` · Restart: `rc-service wishlist restart`
 
+The installer also writes `/etc/logrotate.d/wishlist` (weekly, four rotations, compressed, `copytruncate`)
+and makes sure `crond` is enabled and running, since Alpine runs logrotate from `/etc/periodic/daily`.
+
 ## Configuration (`/etc/conf.d/wishlist`)
 
 | Variable | Meaning |
