@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS people (
   name TEXT NOT NULL,
   owner_email TEXT,
   position INTEGER NOT NULL DEFAULT 0,
-  color TEXT
+  color TEXT,
+  about TEXT
 );
 CREATE TABLE IF NOT EXISTS members (
   email TEXT PRIMARY KEY,
@@ -158,7 +159,9 @@ def init_db():
     # SEED_PEOPLE is for a brand-new database only: an existing one with every tab deleted stays empty.
     brand_new = not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people'").fetchone()
     # Upgrade databases created by earlier releases.
-    for table, col, decl in (("people", "color", "TEXT"), ("items", "photo_ver", "INTEGER"),
+    for table, col, decl in (("people", "color", "TEXT"),
+                             ("people", "about", "TEXT"),
+                             ("items", "photo_ver", "INTEGER"),
                              ("items", "secret", "INTEGER NOT NULL DEFAULT 0"),
                              ("items", "created_by_email", "TEXT"), ("items", "reserved_by", "TEXT"),
                              ("items", "reserved_by_email", "TEXT"), ("items", "reserved_at", "INTEGER"),
@@ -471,6 +474,14 @@ def text(data, key):
     return value.strip()
 
 
+ABOUT_MAX = 1000
+
+
+def clean_about(data):
+    """The sizes and preferences note: text, cut to ABOUT_MAX characters, empty clears it."""
+    return text(data, "about")[:ABOUT_MAX] or None
+
+
 def clean_color(data):
     value = text(data, "color")
     if not value:
@@ -561,7 +572,7 @@ def list_people():
         listed = [i for i in tab_items(r) if not i["removed_by_owner"]]
         archived = [i for i in tab_items(r, archived=True) if not i["removed_by_owner"]]
         d = {"id": r["id"], "name": r["name"], "color": r["color"], "is_me": owner,
-             "count": len(listed), "archived": len(archived)}
+             "about": r["about"] or "", "count": len(listed), "archived": len(archived)}
         if not owner:
             open_ = [i for i in listed if not i["purchased"]]
             d.update(bought=len(listed) - len(open_),
@@ -1362,9 +1373,10 @@ def add_person():
     owner = text(data, "owner_email").lower() or None
     require_admin_for_owner(owner)
     color = clean_color(data)
+    about = clean_about(data)
     pos = db().execute("SELECT COALESCE(MAX(position), -1) + 1 FROM people").fetchone()[0]
-    cur = db().execute("INSERT INTO people (name, owner_email, position, color) VALUES (?,?,?,?)",
-                       (name, owner, pos, color))
+    cur = db().execute("INSERT INTO people (name, owner_email, position, color, about) VALUES (?,?,?,?,?)",
+                       (name, owner, pos, color, about))
     db().commit()
     return jsonify(id=cur.lastrowid), 201
 
@@ -1384,6 +1396,8 @@ def edit_person(pid):
         db().execute("UPDATE people SET name = ? WHERE id = ?", (name, pid))
     if "color" in data:
         db().execute("UPDATE people SET color = ? WHERE id = ?", (clean_color(data), pid))
+    if "about" in data:
+        db().execute("UPDATE people SET about = ? WHERE id = ?", (clean_about(data), pid))
     if "owner_email" in data:
         db().execute("UPDATE people SET owner_email = ? WHERE id = ?", (owner, pid))
     if data.get("move") in ("up", "down"):

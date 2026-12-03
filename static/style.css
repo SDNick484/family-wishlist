@@ -91,6 +91,12 @@ main { max-width: 760px; margin: 0 auto; padding: 0 16px; }
   border: 1px solid color-mix(in srgb, var(--gold) 35%, transparent);
   padding: 10px 14px; border-radius: 12px; font-size: .9rem; margin: 4px 0 10px;
 }
+.about {
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  padding: 10px 14px; border-radius: 12px; font-size: .9rem; margin: 4px 0 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.about b { display: block; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 2px; }
 .toolbar {
   display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between;
   margin: 4px 0 12px;

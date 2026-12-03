@@ -274,10 +274,20 @@ function visibleItems(items, { sortKey, showBought = true, occasion = "" }) {
   return out;
 }
 
+// The sizes and preferences note: escaped, line breaks kept by CSS (white-space: pre-wrap).
+// Returns "" when there is nothing to show, so the caller can hide the box.
+function aboutHTML(about) {
+  const t = String(about ?? "").trim();
+  return t ? `<b>Sizes and preferences</b>${esc(t)}` : "";
+}
+
 function renderItems() {
   const ul = $("#items"), empty = $("#empty");
   const p = state.person;
   const history = state.view === "history";
+  const about = history || !p ? "" : aboutHTML((state.people.find(x => x.id === p.id) || {}).about);
+  $("#aboutNote").innerHTML = about;
+  $("#aboutNote").hidden = !about;
   $("#ownerNote").hidden = !(p && p.is_me) || history;
   $("#historyBtn").hidden = !p;
   $("#historyBtn").textContent = history ? "Back to list" : "History";
@@ -740,6 +750,7 @@ async function renderSettings() {
       <span class="grow">${esc(p.name)}<span class="sub">${p.owner_email ? esc(p.owner_email) : "No email set"}</span></span>
       <button class="btn small" data-pact="up" data-id="${p.id}" ${idx === 0 ? "disabled" : ""} aria-label="Move left">↑</button>
       <button class="btn small" data-pact="down" data-id="${p.id}" ${idx === people.length - 1 ? "disabled" : ""} aria-label="Move right">↓</button>
+      <button class="btn small" data-pact="about" data-id="${p.id}">Sizes</button>
       <button class="btn small" data-pact="edit" data-id="${p.id}">Edit</button>
       <button class="btn small danger" data-pact="del" data-id="${p.id}">Delete</button>
     </li>`).join("") || '<li class="muted">No lists yet.</li>';
@@ -757,6 +768,26 @@ async function renderSettings() {
   state._members = m.members;
 }
 
+function openAboutDialog(p) {
+  state.aboutFor = p.id;
+  const f = $("#aboutForm");
+  f.reset();
+  f.about.value = p.about || "";
+  $("#aboutErr").textContent = "";
+  $("#aboutTitle").textContent = `Sizes and preferences for ${p.name}`;
+  $("#aboutDlg").showModal();
+  f.about.focus();
+}
+
+async function saveAbout(e) {
+  e.preventDefault();
+  try {
+    await api(`/api/people/${state.aboutFor}`, { method: "PATCH", body: { about: e.target.about.value } });
+    $("#aboutDlg").close();
+    await renderSettings();
+  } catch (err) { $("#aboutErr").textContent = err.message; }
+}
+
 async function onSettingsClick(e) {
   const pb = e.target.closest("button[data-pact]");
   const mb = e.target.closest("button[data-mact]");
@@ -768,6 +799,9 @@ async function onSettingsClick(e) {
       if (pb.dataset.pact === "del") {
         if (!confirm(`Delete ${p.name}'s list and all of its items?`)) return;
         await api(`/api/people/${id}`, { method: "DELETE", body: {} });
+      } else if (pb.dataset.pact === "about") {
+        openAboutDialog(p);
+        return;
       } else if (pb.dataset.pact === "edit") {
         const name = prompt("Name", p.name); if (name === null) return;
         const body = { name };
@@ -824,6 +858,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#linkFill").addEventListener("click", fillFromLink);
   $("#buyForm").addEventListener("submit", saveBuy);
+  $("#aboutForm").addEventListener("submit", saveAbout);
   // photos: picker, paste, drag-and-drop, viewer
   $("#photoPick").addEventListener("click", () => $("#photoInput").click());
   $("#photoInput").addEventListener("change", e => takePhoto(e.target.files[0]));
