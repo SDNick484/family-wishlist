@@ -629,3 +629,34 @@ test("a refused order is reported and the list reloads", async () => {
   assert.deepEqual(requests.slice(-3), ["PUT /api/people/1/order", "GET /api/people", "GET /api/people/1/items"]);
   assert.equal(names(state.items), "AB"); // the server's order again
 });
+
+// LAN visitors: which tab is yours?
+const { needsLanPick, lanWhoLabel, lanPickerHTML } = vm.runInContext("({ needsLanPick, lanWhoLabel, lanPickerHTML })", ctx);
+const lanMe = (over = {}) => ({ source: "lan", email: null, role: "editor", lan_tab: null, lan_tab_chosen: false, ...over });
+const tabs = [{ id: 1, name: "Alex", color: "#1f4d3a" }, { id: 2, name: `<img src=x onerror="alert(1)">`, color: null }];
+
+test("only a LAN visitor who hasn't chosen yet is asked, and only when there are tabs", () => {
+  assert.equal(needsLanPick(lanMe(), tabs), true);
+  assert.equal(needsLanPick(lanMe({ lan_tab_chosen: true }), tabs), false);
+  assert.equal(needsLanPick(lanMe(), []), false);
+  assert.equal(needsLanPick({ source: "cloudflare", email: "tester@example.com" }, tabs), false);
+  assert.equal(needsLanPick(null, tabs), false);
+});
+
+test("the header names the picked tab, or says just looking", () => {
+  assert.equal(lanWhoLabel(lanMe({ lan_tab: 1, lan_tab_chosen: true }), tabs), "You: Alex");
+  assert.equal(lanWhoLabel(lanMe({ lan_tab_chosen: true }), tabs), "Just looking");
+  assert.equal(lanWhoLabel(lanMe(), tabs), "Which list is yours?");
+  assert.equal(lanWhoLabel(lanMe({ lan_tab: 9, lan_tab_chosen: true }), tabs), "Just looking");
+});
+
+test("the picker escapes tab names and marks the current choice", () => {
+  const html = lanPickerHTML(tabs, lanMe({ lan_tab: 1, lan_tab_chosen: true }));
+  assert.ok(!html.includes("<img"));
+  assert.ok(html.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
+  assert.match(html, /data-pick="1"\s+aria-pressed="true"/);
+  assert.match(html, /data-pick="2"\s+aria-pressed="false"/);
+  assert.match(html, /data-pick=""\s+aria-pressed="false"[^>]*>\s*Just looking/);
+  assert.match(lanPickerHTML(tabs, lanMe({ lan_tab_chosen: true })), /data-pick=""\s+aria-pressed="true"/);
+  assert.match(lanPickerHTML(tabs, lanMe()), /data-pick=""\s+aria-pressed="false"/);
+});

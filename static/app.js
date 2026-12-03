@@ -200,9 +200,56 @@ async function boot() {
   $("#sort").value = store.get("wl.sort") || "manual";
   $("#showBought").checked = store.get("wl.showBought") !== "0";
   await loadPeople();
+  // Ask a new LAN visitor which tab is theirs before any list is shown.
+  if (needsLanPick(state.me, state.people) && await openLanPicker(true)) await loadPeople();
+  renderLanWho();
   const saved = Number(store.get("wl.tab"));
   const first = state.people.find(p => p.id === saved) || state.people[0];
   if (first) await selectPerson(first.id); else renderItems();
+}
+
+// ------------------------------------------------------------ LAN visitors: which tab is yours?
+// LAN visitors have no sign-in, so they say which tab is theirs and the server hides its gift state
+// from them, as for a signed-in owner. Not a sign-in: it only spares an honest visitor's surprises.
+const needsLanPick = (me, people) => !!(me && me.source === "lan" && !me.lan_tab_chosen && people.length);
+
+function lanWhoLabel(me, people) {
+  const p = me.lan_tab != null && people.find(x => x.id === me.lan_tab);
+  return p ? `You: ${p.name}` : me.lan_tab_chosen ? "Just looking" : "Which list is yours?";
+}
+
+function renderLanWho() {
+  const b = $("#lanWhoBtn");
+  b.hidden = state.me.source !== "lan";
+  b.textContent = lanWhoLabel(state.me, state.people);
+}
+
+function lanPickerHTML(people, me) {
+  const pick = (id, label, dot) => `<li><button type="button" class="btn lan-pick" data-pick="${id}"
+    aria-pressed="${me.lan_tab_chosen && me.lan_tab === (id === "" ? null : id)}"${dot ? ` style="--dot:${dot}"` : ""}>
+    ${dot ? '<span class="dot"></span>' : ""}${esc(label)}</button></li>`;
+  return people.map(p => pick(p.id, p.name, colorOf(p))).join("") + pick("", "Just looking", null);
+}
+
+// Resolves true once the visitor has chosen. The first time there is no Cancel; closing it anyway
+// leaves the choice unmade, and the next visit asks again.
+function openLanPicker(first = false) {
+  const dlg = $("#lanDlg");
+  $("#lanList").innerHTML = lanPickerHTML(state.people, state.me);
+  $("#lanErr").textContent = "";
+  $("#lanActions").hidden = first;
+  dlg.returnValue = "";
+  dlg.showModal();
+  return new Promise(resolve => dlg.addEventListener("close", () => resolve(dlg.returnValue === "picked"), { once: true }));
+}
+
+async function onLanPick(e) {
+  const b = e.target.closest("button[data-pick]");
+  if (!b) return;
+  try {
+    state.me = await api("/api/lan-tab", { method: "POST", body: { person_id: b.dataset.pick ? Number(b.dataset.pick) : null } });
+    $("#lanDlg").close("picked");
+  } catch (err) { $("#lanErr").textContent = err.message; }
 }
 
 async function loadPeople() {
@@ -975,6 +1022,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#itemDlg").addEventListener("close", () => { setPreview(null); resetLink(null); });
   $("#photoDlg").addEventListener("click", () => $("#photoDlg").close());
   $("#settingsBtn").addEventListener("click", () => openSettings().catch(err => toast(err.message)));
+  $("#lanList").addEventListener("click", onLanPick);
+  $("#lanWhoBtn").addEventListener("click", async () => {
+    if (!(await openLanPicker())) return;
+    renderLanWho();
+    await refresh().catch(err => toast(err.message));
+  });
   $("#setDlg").addEventListener("click", onSettingsClick);
   $("#peopleList").addEventListener("change", async e => {
     const input = e.target.closest("input[data-color-id]");

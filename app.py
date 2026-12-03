@@ -1,14 +1,15 @@
 """Family Wish List — Flask + SQLite.
 
 Identity comes from Cloudflare Access (verified JWT). Requests that come
-straight from the LAN (no Cloudflare headers) get LAN_ROLE.
+straight from the LAN (no Cloudflare headers) get LAN_ROLE, and may say which
+tab is theirs (the wl_lan_tab cookie) so its gift state stays hidden from them.
 
 Environment:
   DATA_DIR        where wishlist.db lives (default ./data)
   ADMIN_EMAILS    comma list; always editors
   CF_TEAM_DOMAIN  e.g. myteam.cloudflareaccess.com
   CF_AUD          Application Audience (AUD) tag of the Access app
-  LAN_ROLE        editor | shopper | none   (default editor)
+  LAN_ROLE        editor | shopper | none   (default none: no LAN access)
   LAN_NAME        display name for LAN users (default "Home")
   ALLOWED_HOSTS   comma list of hostnames LAN requests may use; IP literals and
                   localhost always work, any other Host gets 403 (DNS rebinding)
@@ -65,13 +66,15 @@ THUMB_MAX = 400    # longest side of the list thumbnail, px
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "").strip().rstrip("/").removeprefix("https://")
 CF_AUD = os.environ.get("CF_AUD", "").strip()
-LAN_ROLE = os.environ.get("LAN_ROLE", "editor").strip().lower()
+LAN_ROLE = os.environ.get("LAN_ROLE", "none").strip().lower()
 LAN_NAME = os.environ.get("LAN_NAME", "Home").strip() or "Home"
 # Names a LAN browser may use to reach us (case-insensitive, port ignored); see lan_host_ok().
 ALLOWED_HOSTS = {h.strip().lower().partition(":")[0].rstrip(".")
                  for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
 FEED_TOKEN = os.environ.get("FEED_TOKEN", "").strip()
 FEED_PEOPLE = {n.strip().lower() for n in os.environ.get("FEED_PEOPLE", "").split(",") if n.strip()}
+LAN_TAB_COOKIE = "wl_lan_tab"         # which tab a LAN visitor said is theirs; see lan_tab_choice()
+LAN_TAB_MAX_AGE = 400 * 24 * 3600     # the longest browsers keep a cookie
 
 CF_HEADERS = ("Cf-Ray", "Cf-Connecting-Ip", "Cf-Access-Jwt-Assertion",
               "Cf-Access-Authenticated-User-Email")
@@ -257,9 +260,23 @@ def resolve_user():
     if _is_private(request.remote_addr or "") and LAN_ROLE in ("editor", "shopper"):
         if not lan_host_ok():
             abort(403, "Unknown host.")
-        return {"email": None, "name": LAN_NAME, "role": LAN_ROLE, "source": "lan"}
+        return {"email": None, "name": LAN_NAME, "role": LAN_ROLE, "source": "lan", **lan_tab_choice()}
 
     abort(403, "Access denied.")
+
+
+def lan_tab_choice():
+    """The tab a LAN visitor picked as their own, from the wl_lan_tab cookie: a tab id, or "none" for
+    "just looking". Anything else, including a tab that has since been deleted, is no choice at all.
+    Not authentication (anyone can pick any tab): it only spares an honest visitor their own
+    surprises, so is_owner() treats the picked tab as theirs. Cloudflare requests never get here."""
+    value = request.cookies.get(LAN_TAB_COOKIE, "")
+    if value == "none":
+        return {"lan_tab": None, "lan_tab_chosen": True}
+    if re.fullmatch(r"[1-9][0-9]{0,17}", value) and \
+            db().execute("SELECT 1 FROM people WHERE id = ?", (int(value),)).fetchone():
+        return {"lan_tab": int(value), "lan_tab_chosen": True}
+    return {"lan_tab": None, "lan_tab_chosen": False}
 
 
 def feed_caller():
@@ -332,6 +349,26 @@ def editor_required(fn):
     return wrapper
 
 
+@app.post("/api/lan-tab")
+def set_lan_tab():
+    """A LAN visitor says which tab is theirs ({"person_id": id}) or that they're just looking
+    ({"person_id": null}). Either answer can be changed at any time."""
+    if g.user["source"] != "lan":
+        abort(403, "Only visitors on the home network pick a tab.")
+    pid = json_body().get("person_id")
+    if pid is None:
+        value = "none"
+    else:
+        if type(pid) is not int or not 0 < pid <= SQLITE_MAX_INT:
+            abort(400, "person_id must be a list id or null.")
+        value = str(get_person(pid)["id"])
+    g.user.update(lan_tab=None if pid is None else pid, lan_tab_chosen=True)
+    resp = jsonify(g.user)
+    resp.set_cookie(LAN_TAB_COOKIE, value, max_age=LAN_TAB_MAX_AGE, path="/", httponly=True,
+                    samesite="Strict", secure=request.is_secure)
+    return resp
+
+
 @app.after_request
 def security_headers(resp):
     resp.headers["X-Frame-Options"] = "DENY"
@@ -369,6 +406,10 @@ def wrong_method(e):
 
 # ---------------------------------------------------------------- helpers
 def is_owner(person_row):
+    """Whether this tab is the user's own: its owner email is theirs, or, for a LAN visitor (who has no
+    email), it is the tab they picked. Everything that hides gift state from an owner keys off this."""
+    if g.user["source"] == "lan":
+        return g.user["lan_tab"] is not None and person_row["id"] == g.user["lan_tab"]
     em = g.user["email"]
     return bool(em and person_row["owner_email"] and person_row["owner_email"].lower() == em)
 
@@ -605,9 +646,9 @@ def list_history(pid):
 @app.get("/api/occasions")
 def list_occasions():
     """Occasion tags on items this user can see, most used first: suggestions for the item form."""
-    rows = db().execute("SELECT items.*, people.owner_email FROM items JOIN people ON people.id = person_id "
-                        "WHERE occasion IS NOT NULL")
-    used = Counter(r["occasion"] for r in rows if can_see(r, is_owner(r)))
+    owners = {p["id"]: is_owner(p) for p in db().execute("SELECT * FROM people")}
+    rows = db().execute("SELECT * FROM items WHERE occasion IS NOT NULL")
+    used = Counter(r["occasion"] for r in rows if can_see(r, owners[r["person_id"]]))
     return jsonify(sorted(used, key=lambda o: (-used[o], o.lower())))
 
 
