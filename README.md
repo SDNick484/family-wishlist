@@ -10,6 +10,8 @@ Tunnel with Cloudflare Access (email one-time PIN) in front of it.
 - **Backend:** Flask + SQLite (`app.py`), served by gunicorn under OpenRC
 - **Frontend:** plain HTML/CSS/JS in `static/`, no build step, installable as a phone home-screen app
 - **Photos:** Pillow; re-encoded to JPEG (max 1600 px + 400 px thumbnail), EXIF stripped
+- **CSV export:** editors can download every list as one CSV file from Settings (ISO dates in UTC; the
+  editor's own tab shows no purchase or reservation state, and spreadsheet formulas are neutralized)
 - **Fill in from a link:** paste a product link and the item dialog offers the page's name, price and
   photo (Open Graph tags or JSON-LD). Many shops block it; then the form just works as usual
 
