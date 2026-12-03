@@ -7,11 +7,16 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const src = readFileSync(new URL("../static/app.js", import.meta.url), "utf8");
-const el = () => ({ hidden: false, textContent: "", innerHTML: "", value: "", addEventListener() {}, querySelector: () => null });
+const el = () => ({ hidden: false, textContent: "", innerHTML: "", value: "", addEventListener() {}, querySelector: () => null, focus() {} });
+// Timers inside app.js never run on their own; tests fire them by hand.
+const timers = new Map();
+let timerId = 0;
 const session = new Map();
 const nav = { reloads: 0 };
 const ctx = vm.createContext({
   URL, atob, Blob,
+  setTimeout: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
+  clearTimeout: h => timers.delete(h),
   sessionStorage: {
     getItem: k => session.get(k) ?? null,
     setItem: (k, v) => session.set(k, String(v)),
@@ -27,10 +32,12 @@ const ctx = vm.createContext({
 });
 vm.runInContext(src, ctx, { filename: "app.js" });
 const { esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure, shouldRefresh,
-        visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel, dataUrlBlob } =
+        visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel, dataUrlBlob, createPendingDeletes,
+        pendingDeletes, deleteWithUndo, undoDelete, toast, UNDO_MS } =
   vm.runInContext(`({ esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure,
                       shouldRefresh, visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel,
-                      dataUrlBlob })`, ctx);
+                      dataUrlBlob, createPendingDeletes, pendingDeletes, deleteWithUndo, undoDelete, toast,
+                      UNDO_MS })`, ctx);
 
 const item = (over = {}) => ({
   id: 1, person_id: 1, name: "Thing", kind: "online", url: null, store: null, price: null, priority: 2,
@@ -343,4 +350,192 @@ test("preview photos decode from data: URLs and nothing else", async () => {
   assert.equal(dataUrlBlob("https://shop.example.com/a.jpg"), null);
   assert.equal(dataUrlBlob("data:image/jpeg;base64,<script>"), null);
   assert.equal(dataUrlBlob(null), null);
+});
+
+// ------------------------------------------------------------ delete with undo
+// A controller with fake timers and a recording sender.
+const rig = (over = {}) => {
+  const log = { sent: [], settled: [], sentIds: [], pending: [], cleared: [] };
+  let n = 0;
+  const ctl = createPendingDeletes({
+    send: (it, keepalive) => { log.sent.push([it.id, keepalive]); return over.send ? over.send(it) : Promise.resolve(); },
+    onSent: id => log.sentIds.push(id),
+    onSettled: (it, err) => log.settled.push([it.id, err ? err.message : null]),
+    delay: 5000,
+    setTimer: (fn, ms) => { const h = ++n; log.pending.push({ h, fn, ms }); return h; },
+    clearTimer: h => log.cleared.push(h),
+  });
+  const fire = h => { if (!log.cleared.includes(h)) log.pending.find(t => t.h === h).fn(); };
+  return { ctl, log, fire };
+};
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+test("undo cancels the delete: nothing is ever sent", async () => {
+  const { ctl, log } = rig();
+  ctl.start(item({ id: 7 }));
+  assert.equal(log.pending[0].ms, 5000);
+  assert.equal(ctl.undo(7).id, 7);
+  assert.deepEqual(log.cleared, [1]);
+  assert.equal(ctl.undo(7), null);
+  await ctl.flush();
+  assert.deepEqual(log.sent, []);
+});
+
+test("when the time is up the DELETE is sent exactly once, and it is too late to undo", async () => {
+  const { ctl, log, fire } = rig();
+  ctl.start(item({ id: 7 }));
+  fire(1);
+  await tick();
+  await ctl.flush();
+  assert.deepEqual(log.sent, [[7, false]]);
+  assert.deepEqual(log.sentIds, [7]);
+  assert.deepEqual(log.settled, [[7, null]]);
+  assert.equal(ctl.undo(7), null);
+  assert.equal(ctl.pending(), 0);
+});
+
+test("a second delete sends the pending one at once, then times its own", async () => {
+  const { ctl, log, fire } = rig();
+  ctl.start(item({ id: 1 }));
+  ctl.start(item({ id: 2 }));
+  assert.deepEqual(log.sent, [[1, false]]);
+  assert.ok(log.cleared.includes(1)); // the first timer can no longer fire a second DELETE
+  assert.equal(ctl.undo(1), null);
+  assert.equal(ctl.pending(), 1);
+  fire(2);
+  await tick();
+  assert.deepEqual(log.sent, [[1, false], [2, false]]);
+});
+
+test("hiding the page sends pending deletes immediately, with keepalive", async () => {
+  const { ctl, log } = rig();
+  ctl.start(item({ id: 3 }));
+  await ctl.flush(true);
+  assert.deepEqual(log.sent, [[3, true]]);
+  assert.deepEqual(log.cleared, [1]);
+  await ctl.flush(true); // pagehide after visibilitychange: nothing left to send
+  assert.deepEqual(log.sent, [[3, true]]);
+});
+
+test("pending and in-flight ids are filtered out of what gets rendered", async () => {
+  let finish;
+  const { ctl } = rig({ send: () => new Promise(r => { finish = r; }) });
+  const all = [item({ id: 1 }), item({ id: 2 }), item({ id: 3 })];
+  assert.equal(ctl.hide(all).length, 3);
+  ctl.start(all[0]);
+  assert.deepEqual(ctl.hide(all).map(i => i.id), [2, 3]);
+  ctl.flush(); // sent, but the server has not answered: a refresh now must not bring it back
+  assert.deepEqual(ctl.hide(all).map(i => i.id), [2, 3]);
+  finish();
+  await tick();
+  assert.deepEqual(ctl.hide(all).map(i => i.id), [1, 2, 3]); // settled: the server's answer decides
+  ctl.start(all[1]);
+  ctl.undo(2);
+  assert.equal(ctl.hide(all).length, 3);
+});
+
+test("a failed DELETE is reported to onSettled, whether it rejects or throws", async () => {
+  const bad = rig({ send: () => Promise.reject(new Error("Only editors can do that.")) });
+  bad.ctl.start(item({ id: 1 }));
+  await bad.ctl.flush();
+  assert.deepEqual(bad.log.settled, [[1, "Only editors can do that."]]);
+  assert.equal(bad.ctl.hide([item({ id: 1 })]).length, 1); // visible again, so the refresh shows it
+  const throws = rig({ send: () => { throw new Error("boom"); } });
+  throws.ctl.start(item({ id: 2 }));
+  await throws.ctl.flush();
+  assert.deepEqual(throws.log.settled, [[2, "boom"]]);
+});
+
+test("api passes keepalive to fetch only when asked", async () => {
+  fresh();
+  const seen = serve(reply(200, {}), reply(200, {}));
+  await api("/api/items/1", { method: "DELETE", body: {}, keepalive: true });
+  await api("/api/items/1", { method: "DELETE", body: {} });
+  assert.equal(seen[0].keepalive, true);
+  assert.equal("keepalive" in seen[1], false);
+});
+
+const server = (requests, tabItems) => {
+  ctx.fetch = async (path, init) => {
+    requests.push(`${init.method} ${path}`);
+    if (path === "/api/people") return reply(200, [{ id: 1, name: "Alex", count: tabItems().length }]);
+    if (path === "/api/people/1/items") return reply(200, { person: { id: 1, name: "Alex" }, items: tabItems() });
+    return reply(200, {});
+  };
+};
+const runTimers = () => { for (const [h, t] of [...timers]) { timers.delete(h); t.fn(); } };
+
+test("Delete hides the item at once, a refresh keeps it hidden, and Undo restores it without a request", async () => {
+  fresh();
+  as("editor");
+  const a = item({ id: 1, name: "Orchid" }), b = item({ id: 2, name: "Lamp", position: 1 });
+  state.items = [a, b];
+  const requests = [];
+  server(requests, () => [a, b]);
+  deleteWithUndo(a);
+  assert.equal(names(state.items), "Lamp");
+  assert.equal(pendingDeletes.pending(), 1);
+  assert.equal(toast.key, 1);
+  await selectPerson(1); // what a tab switch or background refresh does
+  assert.equal(names(state.items), "Lamp");
+  undoDelete(1);
+  assert.equal(names(state.items), "LampOrchid");
+  assert.equal(pendingDeletes.pending(), 0);
+  runTimers();
+  await tick();
+  assert.deepEqual(requests, ["GET /api/people/1/items"]); // no DELETE, ever
+});
+
+test("when the undo window closes the DELETE goes out once, then the list is refreshed", async () => {
+  fresh();
+  as("editor");
+  const a = item({ id: 1, name: "Orchid" }), b = item({ id: 2, name: "Lamp", position: 1 });
+  state.items = [a, b];
+  let rows = [a, b];
+  const requests = [];
+  server(requests, () => rows);
+  deleteWithUndo(a);
+  rows = [b]; // the server's side once the DELETE lands
+  runTimers();
+  await tick(); await tick();
+  assert.equal(requests.filter(r => r.startsWith("DELETE")).join(), "DELETE /api/items/1");
+  assert.equal(requests.at(-1), "GET /api/people/1/items");
+  assert.equal(names(state.items), "Lamp");
+  assert.equal(toast.key, null);
+  undoDelete(1); // too late: does nothing
+  assert.equal(names(state.items), "Lamp");
+});
+
+test("if the delayed DELETE fails, the error is shown and the item reappears from the refresh", async () => {
+  fresh();
+  as("editor");
+  const a = item({ id: 1, name: "Orchid" });
+  state.items = [a];
+  const requests = [];
+  server(requests, () => [a]);
+  const ok = ctx.fetch;
+  ctx.fetch = async (path, init) => init.method === "DELETE" ? reply(403, { error: "Only editors can do that." }) : ok(path, init);
+  deleteWithUndo(a);
+  assert.equal(names(state.items), "");
+  runTimers();
+  await tick(); await tick();
+  assert.equal(names(state.items), "Orchid");
+  assert.equal(pendingDeletes.hide([a]).length, 1);
+});
+
+test("a second Delete sends the first one's request at once", async () => {
+  fresh();
+  as("editor");
+  const a = item({ id: 1, name: "Orchid" }), b = item({ id: 2, name: "Lamp", position: 1 });
+  state.items = [a, b];
+  const requests = [];
+  server(requests, () => []);
+  deleteWithUndo(a);
+  deleteWithUndo(b);
+  assert.equal(requests[0], "DELETE /api/items/1");
+  assert.equal(requests.some(r => r === "DELETE /api/items/2"), false);
+  assert.equal(names(state.items), "");
+  undoDelete(2);
+  assert.equal(names(state.items), "Lamp");
+  await tick(); await tick();
 });
