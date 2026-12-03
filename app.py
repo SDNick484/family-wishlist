@@ -18,6 +18,7 @@ Photos are stored re-encoded as JPEG under DATA_DIR/photos (needs Pillow).
 import base64
 import csv
 import hmac
+import html
 import http.client
 import io
 import ipaddress
@@ -307,7 +308,7 @@ def err(e):
     if request.path.startswith("/api/"):
         return jsonify(error=e.description), e.code
     return (f"<!doctype html><meta name=viewport content='width=device-width'>"
-            f"<p style='font-family:sans-serif;padding:2rem'>{e.description}</p>"), e.code
+            f"<p style='font-family:sans-serif;padding:2rem'>{html.escape(str(e.description))}</p>"), e.code
 
 
 @app.errorhandler(405)

@@ -3,6 +3,7 @@ import time
 
 import jwt
 import pytest
+from werkzeug.exceptions import Forbidden
 
 import app as wishlist
 from conftest import ADMIN, KEY, LAN_IP, PUBLIC_IP, token
@@ -194,6 +195,17 @@ class TestResponses:
         assert r.status_code == 404 and r.json == {"error": "No such list."}
         r = client.get("/nope", ADMIN)
         assert r.status_code == 404 and r.mimetype == "text/html"
+
+    def test_html_error_page_escapes_its_description(self, client):
+        raw = "<script>alert(1)</script> & <b>"
+        with wishlist.app.test_request_context("/nope"):
+            body, code = wishlist.err(Forbidden(raw))
+        assert code == 403 and "<script>" not in body and "<b>" not in body
+        assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &lt;b&gt;" in body
+        # JSON errors for /api/ carry the text as is (JSON encoding handles it)
+        with wishlist.app.test_request_context("/api/nope"):
+            resp, code = wishlist.err(Forbidden(raw))
+        assert code == 403 and resp.json == {"error": raw}
 
     def test_static_files_need_sign_in(self, client):
         for path in ("/", "/static/app.js", "/static/manifest.json"):
