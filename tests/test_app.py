@@ -352,13 +352,16 @@ def test_upgrade_from_first_release_schema(tmp_path, monkeypatch):
     monkeypatch.setattr(wishlist, "DB_PATH", str(db))
     wishlist.init_db()
     conn = sqlite3.connect(db)
-    assert "color" in [r[1] for r in conn.execute("PRAGMA table_info(people)")]
+    people_cols = [r[1] for r in conn.execute("PRAGMA table_info(people)")]
+    assert "color" in people_cols
+    assert "about" in people_cols
     cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
     for col in ("photo_ver", "secret", "created_by_email", "reserved_by", "reserved_by_email", "reserved_at",
                 "occasion", "archived_at"):
         assert col in cols, col
     assert conn.execute("SELECT secret, archived_at FROM items").fetchall() == [(0, None)]
     assert conn.execute("SELECT name FROM items").fetchall() == [("Kept",)]
+    assert conn.execute("SELECT about FROM people").fetchall() == [(None,)]
     # "Sam|Sammy" in PERSON_COLORS matches the alias
     assert conn.execute("SELECT color FROM people").fetchone() == ("#2563eb",)
 
@@ -369,5 +372,5 @@ class TestJsonOrder:
         assert wishlist.app.json.sort_keys is False
         r = client.get("/api/people", ADMIN)
         keys = list(json.loads(r.get_data(as_text=True))[0])
-        assert keys[:6] == ["id", "name", "color", "is_me", "count", "archived"]
+        assert keys[:7] == ["id", "name", "color", "is_me", "about", "count", "archived"]
         assert keys != sorted(keys)

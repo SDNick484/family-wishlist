@@ -13,6 +13,9 @@ Tunnel with Cloudflare Access (email one-time PIN) in front of it.
 - **Photos:** Pillow; re-encoded to JPEG (max 1600 px + 400 px thumbnail), EXIF stripped
 - **CSV export:** editors can download every list as one CSV file from Settings (ISO dates in UTC; the
   editor's own tab shows no purchase or reservation state, and spreadsheet formulas are neutralized)
+- **Sizes and preferences:** a free-text note per person (clothing sizes, favorite colors; up to 1000
+  characters) shown above their list, including to the person themselves. Editors set it from Settings with
+  the "Sizes" button
 - **Fill in from a link:** paste a product link and the item dialog offers the page's name, price and
   photo (Open Graph tags or JSON-LD). Many shops block it; then the form just works as usual
 

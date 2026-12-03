@@ -325,8 +325,8 @@ class TestPurchasesMore:
         add(client, owned, price=2.5)
         client.post(f"/api/items/{a}/purchase", GRANDMA)
         assert tab(client, owned, GRANDMA) | {"color": None} == {
-            "id": owned, "name": "Alex", "color": None, "is_me": False, "count": 3, "bought": 1, "reserved": 0,
-            "remaining": 2.5, "archived": 0}
+            "id": owned, "name": "Alex", "color": None, "about": "", "is_me": False, "count": 3, "bought": 1,
+            "reserved": 0, "remaining": 2.5, "archived": 0}
         client.delete(f"/api/items/{a}", ALEX)  # owner removes the bought one
         t = tab(client, owned, GRANDMA)
         assert (t["count"], t["bought"], t["remaining"]) == (2, 0, 2.5)
@@ -1039,6 +1039,17 @@ class TestSpoilersMore:
                 assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()), (iid, body)
                 assert a.status_code == 404
         assert {i["id"] for i in items_of(client, owned, GRANDMA)} >= {secret, removed}
+
+    def test_about_note_is_visible_to_owner_without_revealing_gift_state(self, client, owned):
+        """The sizes note is not gift state: the owner sees it, and it adds no other field to their tab."""
+        client.patch(f"/api/people/{owned}", ADMIN, json={"about": "Size M"})
+        iid = add(client, owned, name="Kettle").json["id"]
+        client.post(f"/api/items/{iid}/purchase", GRANDMA, json={"purchased": True, "by": "Gran"})
+        mine = tab(client, owned, ALEX)
+        assert mine["about"] == "Size M"
+        assert not {"bought", "reserved", "remaining"} & set(mine)
+        assert "Gran" not in client.get("/api/people", ALEX).get_data(as_text=True)
+
 
 # ------------------------------------------------------------------ companion feed
 class TestFeed:

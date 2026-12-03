@@ -31,6 +31,7 @@
 
 <main>
   <div id="ownerNote" class="note" hidden>This is your list. Purchases are hidden from you so nothing gets spoiled.</div>
+  <div id="aboutNote" class="about" hidden></div>
   <div class="toolbar">
     <div id="summary" class="summary"></div>
     <div class="tab-actions">
@@ -119,6 +120,20 @@
     <div class="actions">
       <button type="button" class="ghost" data-close>Cancel</button>
       <button type="submit" class="primary" id="buySubmit">Mark purchased</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Sizes and preferences -->
+<dialog id="aboutDlg">
+  <form id="aboutForm" method="dialog">
+    <h2 id="aboutTitle">Sizes and preferences</h2>
+    <label><span>Shown above the list. Clothing sizes, favorite colors, anything that helps a shopper.</span>
+      <textarea name="about" rows="6" maxlength="1000"></textarea></label>
+    <p class="form-error" id="aboutErr"></p>
+    <div class="actions">
+      <button type="button" class="ghost" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
     </div>
   </form>
 </dialog>

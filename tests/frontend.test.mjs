@@ -33,11 +33,11 @@ const ctx = vm.createContext({
 vm.runInContext(src, ctx, { filename: "app.js" });
 const { esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure, shouldRefresh,
         visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel, dataUrlBlob, createPendingDeletes,
-        pendingDeletes, deleteWithUndo, undoDelete, toast, UNDO_MS } =
+        pendingDeletes, deleteWithUndo, undoDelete, toast, UNDO_MS, aboutHTML } =
   vm.runInContext(`({ esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure,
                       shouldRefresh, visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel,
                       dataUrlBlob, createPendingDeletes, pendingDeletes, deleteWithUndo, undoDelete, toast,
-                      UNDO_MS })`, ctx);
+                      UNDO_MS, aboutHTML })`, ctx);
 
 const item = (over = {}) => ({
   id: 1, person_id: 1, name: "Thing", kind: "online", url: null, store: null, price: null, priority: 2,
@@ -538,4 +538,13 @@ test("a second Delete sends the first one's request at once", async () => {
   undoDelete(2);
   assert.equal(names(state.items), "Lamp");
   await tick(); await tick();
+});
+
+test("sizes note is escaped, keeps its text, and is empty when blank", () => {
+  assert.equal(aboutHTML(""), "");
+  assert.equal(aboutHTML("  \n "), "");
+  assert.equal(aboutHTML(null), "");
+  const html = aboutHTML("Shirt: M\n<img src=x onerror=alert(1)> & \"red\"");
+  assert.ok(html.includes("Shirt: M\n&lt;img src=x onerror=alert(1)&gt; &amp; &quot;red&quot;"));
+  assert.ok(!html.includes("<img"));
 });
