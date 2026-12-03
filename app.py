@@ -70,7 +70,7 @@ CF_HEADERS = ("Cf-Ray", "Cf-Connecting-Ip", "Cf-Access-Jwt-Assertion",
               "Cf-Access-Authenticated-User-Email")
 
 app = Flask(__name__, static_folder=None)
-app.config["JSON_SORT_KEYS"] = False
+app.json.sort_keys = False  # Flask 3: keep the order the handlers build (the old config key is ignored)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # largest upload accepted
 
 _jwk_client = None
