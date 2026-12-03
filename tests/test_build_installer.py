@@ -57,9 +57,9 @@ class TestPayload:
     def test_contains_the_app_and_nothing_private(self, tmp_path, monkeypatch):
         tar = unpack(build(tmp_path, monkeypatch, ENV))
         names = set(tar.getnames())
-        assert {"app.py", "static/index.html", "static/app.js", "static/style.css",
+        assert {"app.py", "backup.py", "static/index.html", "static/app.js", "static/style.css",
                 "static/manifest.json", "static/icon.svg"} <= names
-        assert not [n for n in names if n.split("/")[0] not in ("app.py", "static")]
+        assert not [n for n in names if n.split("/")[0] not in ("app.py", "backup.py", "static")]
         assert not [n for n in names if "__pycache__" in n or n.endswith((".pyc", ".db", ".env"))]
         for member in tar.getmembers():
             assert (member.uid, member.gid, member.mtime) == (0, 0, 0)
@@ -67,7 +67,7 @@ class TestPayload:
 
     def test_embedded_app_matches_the_working_tree(self, tmp_path, monkeypatch):
         tar = unpack(build(tmp_path, monkeypatch, ENV))
-        for name in ("app.py", "static/app.js"):
+        for name in ("app.py", "backup.py", "static/app.js"):
             with open(os.path.join(ROOT, name), "rb") as f:
                 assert tar.extractfile(name).read() == f.read()
 
@@ -170,3 +170,29 @@ class TestTemplate:
         # a crond that is already running, or cannot start, must not abort the installer (set -e)
         assert "rc-service crond status" in block
         assert "/etc/conf.d/wishlist" not in block and "/var/lib/wishlist" not in block
+
+    def test_daily_backup_is_installed(self):
+        block = re.search(r"# ---- BEGIN daily backup.*?# ---- END daily backup ----", self.template, re.S).group(0)
+        wrapper = re.search(r"<<'BACKUP_EOF'\n(.*?)\nBACKUP_EOF", block, re.S).group(1)
+        assert "> /etc/periodic/daily/wishlist-backup" in block
+        assert "chmod 755 /etc/periodic/daily/wishlist-backup" in block
+        # the wrapper takes its settings from the conf (existing installs have no BACKUP_* lines: defaults)
+        assert ". /etc/conf.d/wishlist" in wrapper and "set -a" in wrapper
+        assert ": \"${BACKUP_DIR:=/var/backups/wishlist}\"" in wrapper
+        assert ": \"${BACKUP_KEEP:=14}\"" in wrapper
+        assert "export DATA_DIR BACKUP_DIR BACKUP_KEEP" in wrapper   # defaults set after `set +a` need exporting
+        assert wrapper.rstrip().endswith("exec python3 /opt/wishlist/backup.py")
+        # the folder is private to root; crond comes from the log rotation block, not repeated here
+        assert "install -d -m 0700 -o root -g root" in block
+        assert "crond" not in re.sub(r"^#.*$", "", block, flags=re.M)
+        assert self.template.index("# ---- END log rotation ----") < self.template.index("# ---- BEGIN daily backup")
+
+    def test_new_installs_list_the_backup_settings_at_the_end_of_the_conf(self):
+        conf = re.search(r'cat > "\$CONF" <<EOF\n(.*?)\nEOF\n', self.template, re.S).group(1)
+        assert conf.rstrip().endswith('BACKUP_DIR="${BACKUP_DIR:-/var/backups/wishlist}"\nBACKUP_KEEP="${BACKUP_KEEP:-14}"')
+
+    def test_wrapper_is_valid_sh(self):
+        wrapper = re.search(r"<<'BACKUP_EOF'\n(.*?)\nBACKUP_EOF", self.template, re.S).group(1)
+        sh = shutil.which("sh")
+        assert sh, "sh is required"
+        assert subprocess.run([sh, "-n"], input=wrapper, text=True).returncode == 0

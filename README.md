@@ -23,6 +23,7 @@ Tunnel with Cloudflare Access (email one-time PIN) in front of it.
 
 ```
 app.py                       the whole server
+backup.py                    daily backup of the database and photos (stdlib only)
 static/                      index.html, app.js, style.css, icon.svg, manifest.json
 deploy/setup-wishlist.sh.in  installer template (Alpine + OpenRC)
 deploy/deploy.env.example    household defaults for the installer -> copy to deploy/deploy.env
@@ -80,6 +81,8 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
 | `PERSON_COLORS` | Default tab colors, `Name=#hex,Other|Alias=#hex`; only fills tabs without a color |
 | `FEED_TOKEN` | Bearer token for the companion feed (`/api/feed`); empty turns the feed off (every feed route is a 404) |
 | `FEED_PEOPLE` | Comma list of tab names the feed exposes (matched case-insensitively); empty means none |
+| `BACKUP_DIR` | Where the daily backup archives go (default `/var/backups/wishlist`, root-owned, mode 0700) |
+| `BACKUP_KEEP` | How many of the newest archives to keep (default 14, at least 1) |
 
 ## How access works
 
@@ -126,8 +129,30 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
    that was checked), and gives up after 5 seconds, 1 MB of page or 20 MB of image. The photo is
    downloaded and re-encoded like an upload, so the page never loads images from other sites.
 
-## Backups
+## Backups and restore
 
 Everything stateful is in `/var/lib/wishlist` (`wishlist.db` + `photos/`) and `/etc/conf.d/wishlist`.
-SQLite runs in WAL mode; for a consistent copy while running use
-`sqlite3 /var/lib/wishlist/wishlist.db ".backup /root/wishlist-$(date +%F).db"`.
+
+The installer adds `/etc/periodic/daily/wishlist-backup`, which `crond` runs once a day (Alpine's daily
+slot, not a fixed time). It runs `backup.py`, which copies the database with SQLite's online backup (a
+consistent copy while the app runs) and writes `wishlist-YYYYmmdd-HHMMSS.tar.gz` holding `wishlist.db` and
+`photos/` into `BACKUP_DIR`. It then keeps the newest `BACKUP_KEEP` archives and deletes older ones; only
+files named exactly like that are ever deleted. A failure prints one line and exits non-zero. Existing
+installs keep their `/etc/conf.d/wishlist` and get the defaults from the wrapper. The archives sit on the
+same container as the data, so copy them elsewhere too (`/etc/conf.d/wishlist` is not in them).
+
+Run one by hand: `/etc/periodic/daily/wishlist-backup`
+
+### Restore
+
+```sh
+rc-service wishlist stop
+mkdir /root/restore && tar xzf /var/backups/wishlist/wishlist-YYYYmmdd-HHMMSS.tar.gz -C /root/restore
+rm -f /var/lib/wishlist/wishlist.db-wal /var/lib/wishlist/wishlist.db-shm   # stale journal of the old database
+rm -rf /var/lib/wishlist/photos
+cp -a /root/restore/wishlist.db /root/restore/photos /var/lib/wishlist/     # photos/ is absent if there were none
+chown -R wishlist /var/lib/wishlist && chmod 750 /var/lib/wishlist
+rc-service wishlist start
+```
+
+Check `tail -n 40 /var/log/wishlist.log`, then remove `/root/restore`.
