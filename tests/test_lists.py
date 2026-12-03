@@ -1238,6 +1238,104 @@ class TestSpoilersMore:
         assert tab(client, owned, ADMIN)["is_me"] is False and tab(client, owned, ALEX)["is_me"] is True
         assert "Grandma" in feed(client, "get", "/api/feed").get_data(as_text=True)
 
+    # quantities: the owner sees how many they asked for, never progress toward it
+    QTY_HIDDEN = {"bought_count": 0, "reserved_count": 0, "claims": []}
+
+    def qty_hidden(self, item):
+        return self.hidden(item) and {k: item[k] for k in self.QTY_HIDDEN} == self.QTY_HIDDEN
+
+    def test_owner_sees_the_quantity_but_no_progress(self, client, owned):
+        mugs = add(client, owned, name="Mug", price=5, quantity=4).json["id"]
+        client.post(f"/api/items/{mugs}/purchase", GRANDMA, json={"by": "Grandma", "count": 2})
+        client.post(f"/api/items/{mugs}/reserve", "uncle@example.com", json={"by": "Uncle"})
+        mine = {i["id"]: i for i in items_of(client, owned, ALEX)}[mugs]
+        assert mine["quantity"] == 4 and self.qty_hidden(mine)
+        assert not {"bought", "reserved", "remaining"} & set(tab(client, owned, ALEX))
+        for path in ("/api/people", f"/api/people/{owned}/items", f"/api/people/{owned}/history", "/api/export.csv"):
+            body = client.get(path, ALEX).get_data(as_text=True)
+            assert "Grandma" not in body and "Uncle" not in body and "of 4" not in body, path
+        # editing it, even under what was bought, answers with the quantity asked for and nothing else
+        r = client.patch(f"/api/items/{mugs}", ALEX, json={"quantity": 1})
+        assert r.status_code == 200 and r.json["quantity"] == 1 and self.qty_hidden(r.json)
+        theirs = {i["id"]: i for i in items_of(client, owned, GRANDMA)}[mugs]
+        assert (theirs["bought_count"], theirs["reserved_count"], theirs["purchased"]) == (2, 1, True)
+
+    def test_owner_views_stay_byte_identical_while_units_are_claimed(self, client, owned, people):
+        mugs = add(client, owned, name="Mug", price=5, quantity=4, occasion="Birthday").json["id"]
+        socks = add(client, owned, name="Socks", quantity=2).json["id"]
+        uncle = "uncle@example.com"
+        views = ("/api/people", f"/api/people/{owned}/items", f"/api/people/{owned}/history", "/api/occasions",
+                 "/api/me", "/api/export.csv")
+
+        def snapshot():
+            out = {path: (r.status_code, r.get_data()) for path in views for r in [client.get(path, ALEX)]}
+            for path in ("/api/items/{}/purchase", "/api/items/{}/reserve"):
+                for iid in (mugs, socks):
+                    for body in ({}, {"count": 2}, {"purchased": False, "reserved": False, "claim_id": 1}):
+                        r = client.req("post", path.format(iid), ALEX, json=body)
+                        out[(path, iid, str(body))] = (r.status_code, r.get_data())
+            return out
+
+        def claim_of(iid, email):
+            return next(c["id"] for c in {i["id"]: i for i in items_of(client, owned, email)}[iid]["claims"]
+                        if c["mine"])
+
+        before = snapshot()
+        for step in (lambda: client.post(f"/api/items/{mugs}/purchase", GRANDMA, json={"by": "Grandma", "count": 2}),
+                     lambda: client.post(f"/api/items/{mugs}/reserve", uncle, json={"by": "Uncle", "count": 2}),
+                     lambda: client.post(f"/api/items/{socks}/purchase", GRANDMA, json={"count": 2}),
+                     lambda: client.post(f"/api/items/{mugs}/purchase", uncle, json={"count": 1}),
+                     lambda: client.post(f"/api/items/{mugs}/purchase", ADMIN,
+                                         json={"purchased": False, "claim_id": claim_of(mugs, GRANDMA)}),
+                     lambda: client.post(f"/api/items/{mugs}/reserve", uncle, json={"reserved": False})):
+            assert step().status_code == 200
+            assert snapshot() == before
+
+    def test_owner_edits_and_deletes_answer_the_same_whatever_was_claimed(self, client, owned):
+        bought = add(client, owned, quantity=3).json["id"]
+        open_ = add(client, owned, quantity=3).json["id"]
+        client.post(f"/api/items/{bought}/purchase", GRANDMA, json={"count": 2})
+        strip = ("id", "position", "created_at")
+        for body in ({"quantity": 1}, {"quantity": 5}, {"quantity": 2}, {"quantity": 0}):
+            a, b = (client.patch(f"/api/items/{i}", ALEX, json=body) for i in (bought, open_))
+            assert a.status_code == b.status_code
+            assert {k: v for k, v in a.json.items() if k not in strip} == {k: v for k, v in b.json.items() if k not in strip}
+        a, b = client.delete(f"/api/items/{bought}", ALEX), client.delete(f"/api/items/{open_}", ALEX)
+        assert (a.status_code, a.json) == (b.status_code, b.json) == (200, {"ok": True})
+        # the one kept for the buyer now answers exactly like a missing id
+        for method, path, body in (("delete", "/api/items/{}", {}), ("patch", "/api/items/{}", {"quantity": 2}),
+                                   ("post", "/api/items/{}/purchase", {"count": 1})):
+            a = client.req(method, path.format(bought), ALEX, json=body)
+            b = client.req(method, path.format(99999), ALEX, json=body)
+            assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.status_code == 404, path
+        assert [i["bought_count"] for i in items_of(client, owned, GRANDMA)] == [2]
+
+    def test_lan_picked_tab_hides_quantity_progress(self, client, owned):
+        mugs = add(client, owned, name="Mug", quantity=4).json["id"]
+        client.post(f"/api/items/{mugs}/purchase", GRANDMA, json={"by": "Grandma", "count": 3})
+        self.lan_pick(client, owned)
+        [mine] = self.lan(client, "get", f"/api/people/{owned}/items").json["items"]
+        assert mine["quantity"] == 4 and self.qty_hidden(mine)
+        for path in ("/api/items/{}/purchase", "/api/items/{}/reserve"):
+            assert self.lan(client, "post", path.format(mugs), {"count": 1}).status_code == 403
+
+    def test_feed_answers_for_quantity_items_like_unknown_ones(self, client, owned, feed_on):
+        mugs = add(client, owned, name="Mug", quantity=2).json["id"]
+        client.post(f"/api/items/{mugs}/purchase", GRANDMA, json={"by": "Grandma"})
+        assert "Mug" not in feed(client, "get", "/api/feed").get_data(as_text=True)
+        assert "Mug" not in feed(client, "get", "/api/feed?archived=1").get_data(as_text=True)
+        for what, body in (("reserve", {"by": "Aunt"}), ("reserve", {"by": None}), ("purchase", {"by": "Aunt"}),
+                           ("purchase", {"purchased": False})):
+            path = f"/api/feed/items/{mugs}/{what}"
+            # the feed caller: exactly an unknown item id
+            a, b = feed(client, "post", path, body), feed(client, "post", f"/api/feed/items/99999/{what}", body)
+            assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.status_code == 404
+            # anyone else: exactly an unknown route, as for every other feed path
+            a, b = feed(client, "post", path, body, bearer=None), feed(client, "post", unknown(path), body, bearer=None)
+            assert (a.status_code, a.get_data()) == (b.status_code, b.get_data())
+        theirs = {i["id"]: i for i in items_of(client, owned, GRANDMA)}[mugs]
+        assert (theirs["bought_count"], theirs["reserved_count"]) == (1, 0)
+
 # ------------------------------------------------------------------ companion feed
 class TestFeed:
     ITEM_KEYS = {"id", "name", "url", "store", "price", "occasion", "secret", "reserved_by", "reserved_by_email",

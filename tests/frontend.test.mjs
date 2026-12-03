@@ -660,3 +660,76 @@ test("the picker escapes tab names and marks the current choice", () => {
   assert.match(lanPickerHTML(tabs, lanMe({ lan_tab_chosen: true })), /data-pick=""\s+aria-pressed="true"/);
   assert.match(lanPickerHTML(tabs, lanMe()), /data-pick=""\s+aria-pressed="false"/);
 });
+
+// ------------------------------------------------------------ quantities ("wants N")
+const { toSpend, unitsFree, quantityOf } = vm.runInContext("({ toSpend, unitsFree, quantityOf })", ctx);
+const claim = (over = {}) => ({ id: 7, kind: "purchase", by: "Grandma", count: 2, at: 1700000000, mine: false, ...over });
+const mugs = (over = {}) => item({ name: "Mug", quantity: 4, bought_count: 0, reserved_count: 0, claims: [], ...over });
+
+test("an item that wants several says so, to everyone including its owner", () => {
+  as("shopper");
+  assert.ok(itemHTML(mugs(), false).includes("Wants 4"));
+  assert.ok(!itemHTML(item(), false).includes("Wants"));
+  as("editor", true);
+  assert.ok(itemHTML(mugs(), false).includes("Wants 4"));
+});
+
+test("shoppers see progress and who has how many, escaped", () => {
+  as("shopper");
+  const evil = "<img src=x onerror=alert(1)>";
+  const html = itemHTML(mugs({ bought_count: 2, reserved_count: 1, purchased_by: evil,
+    claims: [claim({ by: evil }), claim({ id: 8, kind: "reserve", by: "Uncle", count: 1 })] }), false);
+  assert.ok(html.includes("2 of 4 bought · 1 reserved"));
+  assert.ok(html.includes("Got by &lt;img src=x onerror=alert(1)&gt; ×2") && html.includes("Reserved by Uncle ×1"));
+  assert.ok(!/<img src=x/.test(html));
+  // one unit is still free: anyone can buy or reserve it; undo is not theirs to offer
+  assert.deepEqual(acts(html), ["buy", "reserve"]);
+});
+
+test("undo and release are offered per claim to its owner or an editor, with its id", () => {
+  const full = mugs({ bought_count: 3, reserved_count: 1, claims: [claim({ count: 3 }), claim({ id: 8, kind: "reserve", count: 1, mine: true })] });
+  as("shopper");
+  const html = itemHTML(full, false);
+  assert.deepEqual(acts(html), ["release", "buy"]); // nothing free, but your own reservation is yours to buy
+  assert.ok(html.includes('data-act="release" data-id="1" data-claim="8"'));
+  as("editor");
+  assert.deepEqual(acts(itemHTML(full, false)), ["unbuy", "release", "buy", "edit", "del"]);
+});
+
+test("a fully bought item can be archived; an owner-removed one takes no new claims", () => {
+  as("editor");
+  const done = mugs({ bought_count: 4, purchased: true, claims: [claim({ count: 4 })] });
+  assert.deepEqual(acts(itemHTML(done, false)), ["unbuy", "archive", "edit", "del"]);
+  as("shopper");
+  const removed = mugs({ removed_by_owner: true, bought_count: 1, claims: [claim({ count: 1 })] });
+  assert.equal(unitsFree(removed), 0);
+  assert.deepEqual(acts(itemHTML(removed, false)), []);
+  assert.ok(itemHTML(removed, false).includes("Removed from list after purchase"));
+});
+
+test("an item lowered to one keeps its claims on view", () => {
+  as("shopper");
+  const html = itemHTML(item({ quantity: 1, bought_count: 2, purchased: true, claims: [claim()] }), false);
+  assert.ok(html.includes("2 of 1 bought") && html.includes("Got by Grandma ×2") && !html.includes("Wants"));
+});
+
+test("the owner's own tab shows no progress toward the quantity", () => {
+  as("editor", true);
+  // the server sends no claims to the owner; even if some slipped through, nothing is shown
+  const html = itemHTML(mugs({ bought_count: 2, claims: [claim()] }), false);
+  for (const leak of ["of 4 bought", "Got by", "Grandma", 'data-act="buy"', 'data-act="unbuy"']) assert.ok(!html.includes(leak), leak);
+});
+
+test("what is left to spend counts the units still to buy", () => {
+  assert.equal(toSpend([mugs({ price: 5, bought_count: 1 }), item({ price: 10 }), item({ price: 3, purchased: true }),
+                        mugs({ price: 2, bought_count: 4, purchased: true })]), 25);
+  assert.equal(unitsFree(mugs({ bought_count: 1, reserved_count: 2 })), 1);
+  assert.equal(unitsFree(mugs({ quantity: 2, bought_count: 1, reserved_count: 2 })), 0);
+});
+
+test("a blank How many means one; anything else goes to the server to judge", () => {
+  assert.equal(quantityOf(""), 1);
+  assert.equal(quantityOf("  "), 1);
+  assert.equal(quantityOf("4"), 4);
+  assert.ok(Number.isNaN(quantityOf("abc")));
+});

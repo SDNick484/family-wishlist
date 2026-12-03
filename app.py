@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS items (
   url TEXT,
   store TEXT,
   price REAL,
+  quantity INTEGER,
   priority INTEGER NOT NULL DEFAULT 2,
   notes TEXT,
   position INTEGER NOT NULL DEFAULT 0,
@@ -137,6 +138,16 @@ CREATE TABLE IF NOT EXISTS items (
   archived_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS items_person ON items(person_id);
+CREATE TABLE IF NOT EXISTS item_claims (
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('purchase','reserve')),
+  units INTEGER NOT NULL CHECK (units > 0),
+  by_name TEXT NOT NULL,
+  by_email TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS item_claims_item ON item_claims(item_id);
 """
 
 
@@ -165,6 +176,7 @@ def init_db():
     for table, col, decl in (("people", "color", "TEXT"),
                              ("people", "about", "TEXT"),
                              ("items", "photo_ver", "INTEGER"),
+                             ("items", "quantity", "INTEGER"),
                              ("items", "secret", "INTEGER NOT NULL DEFAULT 0"),
                              ("items", "created_by_email", "TEXT"), ("items", "reserved_by", "TEXT"),
                              ("items", "reserved_by_email", "TEXT"), ("items", "reserved_at", "INTEGER"),
@@ -421,11 +433,68 @@ def get_person(pid):
     return row
 
 
+def write_lock():
+    """Take the database's write lock until the next commit, so what a route checks can't change
+    before it writes (another request committing in between). Ends with the request at the latest."""
+    conn = db()
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    return conn
+
+
+# Quantities. An item that wants one (quantity NULL or 1) keeps its purchase and reservation in its own
+# columns, exactly as before quantities existed, and is the only kind the companion feed sees. An item
+# that wants several keeps them in item_claims instead: one row per buyer and kind, each for some units,
+# and its own columns stay clear. It stays "counted" while any claim is left, even if its quantity is
+# lowered back to one, so nothing anyone recorded is lost or depends on who edits the item.
+QUANTITY_MAX = 99
+
+
+def wanted(item):
+    """How many the owner asked for (NULL means one)."""
+    return item["quantity"] or 1
+
+
+def claims_of(iid):
+    return db().execute("SELECT * FROM item_claims WHERE item_id = ? ORDER BY at, id", (iid,)).fetchall()
+
+
+def counted(item):
+    """Whether this item's gift state lives in item_claims (see above) rather than its own columns."""
+    return wanted(item) > 1 or db().execute("SELECT 1 FROM item_claims WHERE item_id = ? LIMIT 1",
+                                            (item["id"],)).fetchone() is not None
+
+
+def tally(item):
+    """(units bought, units reserved, claims) for any item; an item that wants one has no claims rows."""
+    if counted(item):
+        claims = claims_of(item["id"])
+        return (sum(c["units"] for c in claims if c["kind"] == "purchase"),
+                sum(c["units"] for c in claims if c["kind"] == "reserve"), claims)
+    return int(bool(item["purchased"])), int(item["reserved_by"] is not None), []
+
+
+def counts_units(iid):
+    """counted() from a fresh read, for a route that has taken write_lock() since it read the item."""
+    row = db().execute("SELECT id, quantity FROM items WHERE id = ?", (iid,)).fetchone()
+    return bool(row) and counted(row)
+
+
+def fully_bought(item):
+    return tally(item)[0] >= wanted(item)
+
+
+def claimed(item):
+    """Whether anyone has bought or reserved any of it."""
+    bought, reserved, _claims = tally(item)
+    return bool(bought or reserved)
+
+
 def orphaned(item):
     """The owner removed it and nobody is getting it any more. The shopper routes delete such an item
     at once; the companion feed leaves it in place (its re-label is an undo then a new claim, and its
     rollback re-applies a claim), so it is hidden everywhere until the feed claims it again."""
-    return bool(item["removed_by_owner"]) and not item["purchased"] and item["reserved_by"] is None
+    return bool(item["removed_by_owner"]) and not claimed(item)
 
 
 def can_see(item, owner):
@@ -463,21 +532,44 @@ def require_edit(item):
         abort(403, "Only editors can do that.")
 
 
+def claim_json(c):
+    em = g.user["email"]
+    return {"id": c["id"], "kind": c["kind"], "by": c["by_name"], "count": c["units"], "at": c["at"],
+            "mine": bool(em and c["by_email"] == em)}
+
+
 def item_json(row, owner_view):
     em = g.user["email"]
     d = {k: row[k] for k in ("id", "person_id", "name", "kind", "url", "store", "price", "priority",
                              "notes", "occasion", "position", "created_at", "created_by", "archived_at")}
+    d["quantity"] = wanted(row)  # what the owner asked for: theirs to see, unlike any progress toward it
     if owner_view and not row["archived_at"]:  # keep the surprise until the gift is archived
         d.update(purchased=False, purchased_by=None, purchased_at=None, mine=False,
                  removed_by_owner=False, secret=False, my_idea=False,
-                 reserved_by=None, reserved_at=None, reserved_mine=False)
+                 reserved_by=None, reserved_at=None, reserved_mine=False,
+                 bought_count=0, reserved_count=0, claims=[])
+    elif counted(row):
+        bought, reserved, claims = tally(row)
+        buys = [c for c in claims if c["kind"] == "purchase"]
+        holds = [c for c in claims if c["kind"] == "reserve"]
+        d.update(purchased=bought >= wanted(row), purchased_by=", ".join(c["by_name"] for c in buys) or None,
+                 purchased_at=max((c["at"] for c in buys), default=None),
+                 removed_by_owner=bool(row["removed_by_owner"]),
+                 mine=any(em and c["by_email"] == em for c in buys),
+                 secret=bool(row["secret"]), my_idea=bool(em and row["secret"] and row["created_by_email"] == em),
+                 reserved_by=", ".join(c["by_name"] for c in holds) or None,
+                 reserved_at=max((c["at"] for c in holds), default=None),
+                 reserved_mine=any(em and c["by_email"] == em for c in holds),
+                 bought_count=bought, reserved_count=reserved, claims=[claim_json(c) for c in claims])
     else:
         d.update(purchased=bool(row["purchased"]), purchased_by=row["purchased_by"],
                  purchased_at=row["purchased_at"], removed_by_owner=bool(row["removed_by_owner"]),
                  mine=bool(em and row["purchased_by_email"] == em),
                  secret=bool(row["secret"]), my_idea=bool(em and row["secret"] and row["created_by_email"] == em),
                  reserved_by=row["reserved_by"], reserved_at=row["reserved_at"],
-                 reserved_mine=bool(em and row["reserved_by_email"] == em))
+                 reserved_mine=bool(em and row["reserved_by_email"] == em),
+                 bought_count=int(bool(row["purchased"])), reserved_count=int(row["reserved_by"] is not None),
+                 claims=[])
     ver = row["photo_ver"]
     d["photo_url"] = f"/photos/{row['id']}/full?v={ver}" if ver else None
     d["thumb_url"] = f"/photos/{row['id']}/thumb?v={ver}" if ver else None
@@ -569,6 +661,11 @@ def clean_item_payload(data, partial=False):
                 abort(400, "Price must be a number.")
             if out["price"] < 0:
                 abort(400, "Price can't be negative.")
+    if "quantity" in data:
+        q = data.get("quantity")
+        if type(q) is not int or not 1 <= q <= QUANTITY_MAX:
+            abort(400, f"Quantity must be a whole number from 1 to {QUANTITY_MAX}.")
+        out["quantity"] = q if q > 1 else None  # NULL is one, as on every item from before quantities
     if "priority" in data:
         try:
             pr = int(data.get("priority"))
@@ -615,10 +712,12 @@ def list_people():
         d = {"id": r["id"], "name": r["name"], "color": r["color"], "is_me": owner,
              "about": r["about"] or "", "count": len(listed), "archived": len(archived)}
         if not owner:
-            open_ = [i for i in listed if not i["purchased"]]
+            # An item counts as bought once all it wants are; what's left to spend is the units still to buy.
+            open_ = [(i, *tally(i)[:2]) for i in listed]
+            open_ = [(i, bought, held) for i, bought, held in open_ if bought < wanted(i)]
             d.update(bought=len(listed) - len(open_),
-                     reserved=sum(1 for i in open_ if i["reserved_by"] is not None),
-                     remaining=round(sum(i["price"] or 0 for i in open_), 2))
+                     reserved=sum(1 for _i, _bought, held in open_ if held),
+                     remaining=round(sum((i["price"] or 0) * (wanted(i) - bought) for i, bought, _held in open_), 2))
         if g.user["role"] == "editor":
             d["owner_email"] = r["owner_email"]
         out.append(d)
@@ -658,10 +757,10 @@ def insert_item(pid, data, secret=False):
                        (pid,)).fetchone()[0]
     cur = db().execute(
         "INSERT INTO items (person_id, name, kind, url, store, price, priority, notes, occasion, position, "
-        "created_at, created_by, created_by_email, secret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, created_by, created_by_email, secret, quantity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, data["name"], data["kind"], data.get("url"), data.get("store"), data.get("price"),
          data["priority"], data.get("notes"), data.get("occasion"), pos, int(time.time()),
-         g.user["name"], g.user["email"], int(secret)))
+         g.user["name"], g.user["email"], int(secret), data.get("quantity")))
     db().commit()
     return jsonify(item_json(get_item(cur.lastrowid), is_owner(get_person(pid)))), 201
 
@@ -686,9 +785,12 @@ def add_idea(pid):
 
 @app.patch("/api/items/<int:iid>")
 def edit_item(iid):
+    write_lock()  # a purchase landing between the check below and the update must not slip past it
     item = get_item(iid)
     require_edit(item)
     data = clean_item_payload(json_body(), partial=True)
+    if data.get("quantity") and not counted(item):
+        start_counting(item)
     if data:
         sets = ", ".join(f"{k} = ?" for k in data)
         db().execute(f"UPDATE items SET {sets} WHERE id = ?", (*data.values(), iid))
@@ -696,11 +798,24 @@ def edit_item(iid):
     return jsonify(item_json(get_item(iid), is_owner(get_person(item["person_id"]))))
 
 
+def start_counting(item):
+    """An item that wanted one now wants several: its purchase or reservation, if any, becomes a claim
+    of one unit, and its own columns are cleared. Lowering the quantity again never undoes this."""
+    for kind, by, email, at in (("purchase", "purchased_by", "purchased_by_email", "purchased_at"),
+                                ("reserve", "reserved_by", "reserved_by_email", "reserved_at")):
+        if (item["purchased"] if kind == "purchase" else item[by] is not None):
+            db().execute("INSERT INTO item_claims (item_id, kind, units, by_name, by_email, at) VALUES (?,?,?,?,?,?)",
+                         (item["id"], kind, 1, item[by] or "", item[email], item[at] or int(time.time())))
+    db().execute("UPDATE items SET purchased = 0, purchased_by = NULL, purchased_by_email = NULL, purchased_at = NULL, "
+                 "reserved_by = NULL, reserved_by_email = NULL, reserved_at = NULL WHERE id = ?", (item["id"],))
+
+
 @app.delete("/api/items/<int:iid>")
 def delete_item(iid):
+    write_lock()
     item = get_item(iid)
     require_edit(item)
-    if is_owner(get_person(item["person_id"])) and (item["purchased"] or item["reserved_by"] is not None):
+    if is_owner(get_person(item["person_id"])) and claimed(item):
         # Already bought or reserved for them: hide from the owner instead of erasing the record.
         db().execute("UPDATE items SET removed_by_owner = 1 WHERE id = ?", (iid,))
     else:
@@ -775,11 +890,96 @@ def shopper_item(iid):
     return item
 
 
+def claim_count(data, default):
+    """How many units a purchase or reservation is for: `count`, a whole number from 1 to QUANTITY_MAX."""
+    n = data.get("count")
+    if n is None:
+        return default
+    if type(n) is not int or not 1 <= n <= QUANTITY_MAX:
+        abort(400, f"count must be a whole number from 1 to {QUANTITY_MAX}.")
+    return n
+
+
+def claim_units(item, data, kind):
+    """Buy or reserve some units of an item that wants several (see counted()); the caller holds
+    write_lock(). Purchases and reservations together never exceed the quantity, a signed-in shopper's
+    claims of a kind add up in one row, and buying uses up their own reservation first."""
+    em = g.user["email"]
+    iid, want = item["id"], wanted(item)
+    bought, reserved, claims = tally(item)
+    mine = {c["kind"]: c for c in claims if em and c["by_email"] == em}
+    held = mine["reserve"]["units"] if kind == "purchase" and "reserve" in mine else 0
+    n = claim_count(data, held or 1)
+    # What nobody has claimed (none once the owner removed it, or lowered the quantity under the claims),
+    # plus your own reservation, which is always yours to buy.
+    free = (0 if item["removed_by_owner"] else max(0, want - bought - reserved)) + held
+    if n > free:
+        if item["removed_by_owner"]:
+            abort(400, "It was taken off the list, so no more can be claimed.")
+        abort(400, f"All {want} are already bought or reserved." if free <= 0 else f"Only {free} left to get.")
+    who = text(data, "by")[:80] or g.user["name"]
+    now = int(time.time())
+    if held:
+        used = min(n, held)
+        if used == held:
+            db().execute("DELETE FROM item_claims WHERE id = ?", (mine["reserve"]["id"],))
+        else:
+            db().execute("UPDATE item_claims SET units = units - ? WHERE id = ?", (used, mine["reserve"]["id"]))
+    if kind in mine:
+        db().execute("UPDATE item_claims SET units = units + ?, by_name = ?, at = ? WHERE id = ?",
+                     (n, who, now, mine[kind]["id"]))
+    else:
+        db().execute("INSERT INTO item_claims (item_id, kind, units, by_name, by_email, at) VALUES (?,?,?,?,?,?)",
+                     (iid, kind, n, who, em, now))
+    db().commit()
+    return jsonify(item_json(get_item(iid), False))
+
+
+def drop_claim(item, data, kind):
+    """Undo a purchase or release a reservation of an item that wants several: the caller's own, or with
+    `claim_id` a given one (an editor may pick anyone's). The caller holds write_lock()."""
+    em = g.user["email"]
+    claims = [c for c in claims_of(item["id"]) if c["kind"] == kind]
+    cid = data.get("claim_id")
+    denied = ("Only the person who marked it (or an editor) can undo that." if kind == "purchase"
+              else "Only the person who reserved it (or an editor) can release it.")
+    if cid is None:
+        target = next((c for c in claims if em and c["by_email"] == em), None)
+        if target is None:
+            if g.user["role"] != "editor":
+                abort(403, denied)
+            if claims:
+                abort(400, "Say whose to undo (claim_id).")
+            return jsonify(item_json(item, False))  # nothing to undo is harmless, as for an item that wants one
+    else:
+        if type(cid) is not int:
+            abort(400, "claim_id must be a number.")
+        target = next((c for c in claims if c["id"] == cid), None)
+        if target is None:
+            abort(400, "That has already been undone.")
+        if not (em and target["by_email"] == em) and g.user["role"] != "editor":
+            abort(403, denied)
+    db().execute("DELETE FROM item_claims WHERE id = ?", (target["id"],))
+    if item["removed_by_owner"] and not claimed(item):
+        # Owner already removed it; once nobody is getting any of it there's nothing to keep.
+        db().execute("DELETE FROM items WHERE id = ?", (item["id"],))
+        db().commit()
+        remove_photo_files(item["id"])
+        return jsonify(deleted=True)
+    db().commit()
+    return jsonify(item_json(get_item(item["id"]), False))
+
+
 @app.post("/api/items/<int:iid>/purchase")
 def purchase(iid):
     item = shopper_item(iid)
     data = json_body()
     em = g.user["email"]
+    write_lock()  # from here on nobody can switch it between wanting one and wanting several
+    if counts_units(iid):
+        item = shopper_item(iid)  # read again under the lock
+        wants = data.get("purchased", True)
+        return claim_units(item, data, "purchase") if wants else drop_claim(item, data, "purchase")
     if data.get("purchased", True):
         who = text(data, "by")[:80] or g.user["name"]
         # Claim it in one statement so two shoppers tapping at once can't both succeed. Someone
@@ -814,6 +1014,11 @@ def reserve(iid):
     item = shopper_item(iid)
     data = json_body()
     em = g.user["email"]
+    write_lock()
+    if counts_units(iid):
+        item = shopper_item(iid)
+        wants = data.get("reserved", True)
+        return claim_units(item, data, "reserve") if wants else drop_claim(item, data, "reserve")
     if data.get("reserved", True):
         who = text(data, "by")[:80] or g.user["name"]
         cur = db().execute("UPDATE items SET reserved_by = ?, reserved_by_email = ?, reserved_at = ? "
@@ -846,12 +1051,14 @@ OWN_ARCHIVE = "Someone else has to archive the gifts on your own list."
 @app.post("/api/items/<int:iid>/archive")
 @editor_required
 def archive_item(iid):
+    write_lock()
     item = get_item(iid)
     if is_owner(get_person(item["person_id"])):
         abort(403, OWN_ARCHIVE)
     if json_body().get("archived", True):
-        if not item["purchased"]:
-            abort(400, "Only purchased items can be archived.")
+        if not fully_bought(item):
+            abort(400, f"Only items bought in full ({wanted(item)}) can be archived." if counted(item)
+                  else "Only purchased items can be archived.")
         db().execute("UPDATE items SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
                      (int(time.time()), iid))
     else:
@@ -866,10 +1073,15 @@ def archive_purchased(pid):
     """Archive everything purchased on a tab, e.g. once the presents have been opened."""
     if is_owner(get_person(pid)):
         abort(403, OWN_ARCHIVE)
-    cur = db().execute("UPDATE items SET archived_at = ? WHERE person_id = ? AND purchased = 1 "
-                       "AND archived_at IS NULL", (int(time.time()), pid))
+    write_lock()
+    # Whole items only: one that wants several goes once all of them are bought.
+    done = [r["id"] for r in db().execute("SELECT * FROM items WHERE person_id = ? AND archived_at IS NULL",
+                                          (pid,)).fetchall() if fully_bought(r)]
+    now = int(time.time())
+    for iid in done:
+        db().execute("UPDATE items SET archived_at = ? WHERE id = ?", (now, iid))
     db().commit()
-    return jsonify(archived=cur.rowcount)
+    return jsonify(archived=len(done))
 
 
 OWN_TRANSFER = "Someone else has to move items off your own list."
@@ -913,7 +1125,8 @@ def transfer_item(iid):
 # state and reserves or buys on someone's behalf. Its reservations and purchases carry no email,
 # which is how it tells its own from a signed-in shopper's: it may only change the former. (A LAN
 # visitor's carry no email either, so the feed may change those too.) The contract it is held to is
-# SDNick484/gift-tracker docs/wishlist-feed.md.
+# SDNick484/gift-tracker docs/wishlist-feed.md. That contract has no quantities, so an item that counts
+# units (see counted()) is left out of the feed and answers like an unknown id.
 FEED_ENDPOINTS = ("feed", "feed_reserve", "feed_purchase")
 FEED_FIELDS = ("id", "name", "url", "store", "price", "occasion", "secret", "reserved_by",
                "reserved_by_email", "purchased", "purchased_by", "purchased_by_email", "archived_at")
@@ -929,15 +1142,24 @@ SQLITE_MAX_INT = 2 ** 63 - 1
 
 
 def feed_item(iid):
-    """An unarchived item on a tab the feed exposes; anything else (an archived gift, another tab, an id
-    SQLite can't hold) answers exactly like a missing id, which the tracker reads as "gone, refetch"."""
+    """An unarchived item on a tab the feed exposes; anything else (an archived gift, another tab, an item
+    that wants several, an id SQLite can't hold) answers exactly like a missing id, which the tracker reads
+    as "gone, refetch"."""
     if iid > SQLITE_MAX_INT:
         abort(404, "No such item.")
     row = db().execute("SELECT items.*, people.name AS tab_name FROM items JOIN people ON people.id = person_id "
                        "WHERE items.id = ? AND items.archived_at IS NULL", (iid,)).fetchone()
-    if not row or row["tab_name"].strip().lower() not in FEED_PEOPLE:
+    if not row or row["tab_name"].strip().lower() not in FEED_PEOPLE or counted(row):
         abort(404, "No such item.")
     return row
+
+
+def feed_lock(iid):
+    """Take write_lock() and make sure the item still wants just one: from here to the write it can't
+    start counting units (the claim below would land in columns such an item no longer reads)."""
+    write_lock()
+    if counts_units(iid):
+        abort(404, "No such item.")
 
 
 def feed_conflict(msg):
@@ -961,7 +1183,7 @@ def feed():
     return jsonify(people=[{"id": p["id"], "name": p["name"],
                             "items": [feed_item_json(r) for r in db().execute(q + " ORDER BY position, id",
                                                                               (p["id"],))
-                                      if not orphaned(r)]}
+                                      if not orphaned(r) and not counted(r)]}
                            for p in people])
 
 
@@ -969,6 +1191,7 @@ def feed():
 @feed_required
 def feed_reserve(iid):
     feed_item(iid)
+    feed_lock(iid)
     data = json_body()
     if "by" not in data:
         abort(400, "by is required: a name to reserve, or null to release.")
@@ -998,6 +1221,7 @@ def feed_reserve(iid):
 @feed_required
 def feed_purchase(iid):
     feed_item(iid)
+    feed_lock(iid)
     data = json_body()
     purchased = data.get("purchased", True)
     if not isinstance(purchased, bool):
@@ -1419,14 +1643,21 @@ def export_csv():
                     status = "given"
                 elif d["purchased"]:
                     status = "purchased"
+                elif d["bought_count"]:
+                    status = f"{d['bought_count']} of {d['quantity']} purchased"
                 elif d["reserved_by"] is not None:
                     status = "reserved"
                 else:
                     status = "wanted"
+                reserved_by, purchased_by = d["reserved_by"], d["purchased_by"]
+                if d["claims"]:  # an item that wants several: who has how many, e.g. "Sam (2), Jordan (1)"
+                    reserved_by, purchased_by = (", ".join(f"{c['by']} ({c['count']})" for c in d["claims"]
+                                                           if c["kind"] == k) or None
+                                                 for k in ("reserve", "purchase"))
                 w.writerow([csv_cell(v) for v in (
                     person["name"], d["name"], d["kind"], d["url"], d["store"], d["price"], d["priority"],
                     d["occasion"], d["notes"], d["created_by"], iso_date(d["created_at"]), status,
-                    d["reserved_by"], d["purchased_by"], iso_date(d["purchased_at"]),
+                    reserved_by, purchased_by, iso_date(d["purchased_at"]),
                     "yes" if d["secret"] else "")])
     resp = app.response_class(out.getvalue(), mimetype="text/csv")
     resp.headers["Content-Type"] = "text/csv; charset=utf-8"

@@ -16,6 +16,12 @@ Tunnel with Cloudflare Access (email one-time PIN) in front of it.
 - **Sizes and preferences:** a free-text note per person (clothing sizes, favorite colors; up to 1000
   characters) shown above their list, including to the person themselves. Editors set it from Settings with
   the "Sizes" button
+- **Quantities:** an item can want several of the same thing ("How many", 1 to 99; it shows as "Wants 4").
+  Each purchase or reservation is for a number of units, so several shoppers can each record how many they
+  got ("2 of 4 bought"), and the item stays open until all are bought. Reservations and purchases together
+  never exceed the quantity, buying uses up your own reservation first, and undo and release work per buyer.
+  Archiving takes the whole item once all are bought. The owner sees the quantity they asked for, never
+  progress toward it. Lowering the quantity keeps everything already recorded
 - **Fill in from a link:** paste a product link and the item dialog offers the page's name, price and
   photo (Open Graph tags or JSON-LD). Many shops block it; then the form just works as usual
 
@@ -117,7 +123,8 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
    reachable through the tunnel. The feed's reservations and purchases are stored without an email; it can
    release or undo only those (and a LAN visitor's, which have no email either), and a signed-in shopper's
    answers 409 (`Reserved by <name>.`). An archived gift, an item on another tab and an unknown id all
-   answer 404 `No such item.`. Releasing or undoing through the feed never deletes an item the owner
+   answer 404 `No such item.`. So does an item that wants more than one (or did when it was claimed): the
+   contract has no quantities, so such items are also left out of the listing. Releasing or undoing through the feed never deletes an item the owner
    removed: the companion re-labels by undoing and claiming again. Until it is claimed again, such an item
    is hidden from everyone and left out of the feed, as if deleted. The contract is
    [gift-tracker `docs/wishlist-feed.md`](https://github.com/SDNick484/gift-tracker/blob/main/docs/wishlist-feed.md).
