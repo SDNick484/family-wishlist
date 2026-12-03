@@ -308,6 +308,18 @@ def feed_required(fn):
     return wrapper
 
 
+def is_admin():
+    """Only a signed-in email in ADMIN_EMAILS. LAN users have no email, so they are never admins."""
+    return g.user["email"] in ADMIN_EMAILS
+
+
+def require_admin_for_owner(new, stored=None):
+    """Whose tab is whose decides who is shielded from spoilers, so only admins may change it.
+    Sending the stored value again is not a change."""
+    if new != (stored or None) and not is_admin():
+        abort(403, "Only an admin can change whose list this is.")
+
+
 def editor_required(fn):
     @wraps(fn)
     def wrapper(*a, **kw):
@@ -536,7 +548,7 @@ def static_files(fn):
 
 @app.get("/api/me")
 def me():
-    return jsonify(g.user)
+    return jsonify(dict(g.user, admin=is_admin()))
 
 
 @app.get("/api/people")
@@ -1312,6 +1324,7 @@ def add_person():
     if not name:
         abort(400, "Name is required.")
     owner = text(data, "owner_email").lower() or None
+    require_admin_for_owner(owner)
     color = clean_color(data)
     pos = db().execute("SELECT COALESCE(MAX(position), -1) + 1 FROM people").fetchone()[0]
     cur = db().execute("INSERT INTO people (name, owner_email, position, color) VALUES (?,?,?,?)",
@@ -1323,8 +1336,11 @@ def add_person():
 @app.patch("/api/people/<int:pid>")
 @editor_required
 def edit_person(pid):
-    get_person(pid)
+    person = get_person(pid)
     data = json_body()
+    if "owner_email" in data:
+        owner = text(data, "owner_email").lower() or None
+        require_admin_for_owner(owner, person["owner_email"])
     if "name" in data:
         name = text(data, "name")[:60]
         if not name:
@@ -1333,8 +1349,7 @@ def edit_person(pid):
     if "color" in data:
         db().execute("UPDATE people SET color = ? WHERE id = ?", (clean_color(data), pid))
     if "owner_email" in data:
-        db().execute("UPDATE people SET owner_email = ? WHERE id = ?",
-                     (text(data, "owner_email").lower() or None, pid))
+        db().execute("UPDATE people SET owner_email = ? WHERE id = ?", (owner, pid))
     if data.get("move") in ("up", "down"):
         ids = [r["id"] for r in db().execute("SELECT id FROM people ORDER BY position, id")]
         i = ids.index(pid)

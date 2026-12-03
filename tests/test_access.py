@@ -63,7 +63,7 @@ class TestTokens:
 class TestLan:
     def test_loopback_counts_as_lan(self, client):
         r = client.c.get("/api/me", environ_base={"REMOTE_ADDR": "127.0.0.1"})
-        assert r.json == {"email": None, "name": "Home", "role": "editor", "source": "lan"}
+        assert r.json == {"email": None, "name": "Home", "role": "editor", "source": "lan", "admin": False}
 
     def test_lan_role_shopper_cannot_edit(self, client, people, monkeypatch):
         monkeypatch.setattr(wishlist, "LAN_ROLE", "shopper")

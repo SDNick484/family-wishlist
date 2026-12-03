@@ -41,6 +41,8 @@ SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, LAN requests are
 - **Roles.** `editor` (in `ADMIN_EMAILS` or a member marked editor) can change things; everyone else
   is a `shopper` who can view, reserve, mark purchased and add secret ideas. Guard mutating routes
   with `@editor_required`, or `require_edit(item)` where the author of a secret idea may also act.
+  Only an admin (`is_admin()`, an email in `ADMIN_EMAILS`) can set or change `people.owner_email`, so an
+  editor cannot unhide their own tab.
 - **CSRF.** Mutations need the `X-Wishlist: 1` header and a JSON body (multipart only for photo upload).
 - **Companion feed.** `/api/feed*` (`FEED_TOKEN`, `FEED_PEOPLE`) is the one deliberate exception to all of
   the above: a bearer-token caller on the LAN gets full gift state, no role, no `g.user`, and no

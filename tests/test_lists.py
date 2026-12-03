@@ -915,6 +915,71 @@ class TestSpoilersMore:
         body = client.lan("get", "/api/export.csv").get_data(as_text=True)
         assert "Kite" in body and "Drone" not in body
 
+    # ---- only admins change whose tab is whose
+    CSRF = {"X-Wishlist": "1"}
+
+    def owner_of(self, client, pid):
+        return {p["id"]: p for p in client.get("/api/people", ADMIN).json}[pid]["owner_email"]
+
+    def test_editor_cannot_clear_or_change_their_own_tabs_owner(self, client, owned, bought):
+        for value in ("", None, "someone@example.com", "  "):
+            r = client.patch(f"/api/people/{owned}", ALEX, json={"owner_email": value})
+            assert r.status_code == 403, value
+            assert r.json["error"] == "Only an admin can change whose list this is."
+        assert self.owner_of(client, owned) == "alex@example.com"
+        # still shielded afterwards
+        assert tab(client, owned, ALEX)["is_me"] is True
+        assert all(self.hidden(i) for i in items_of(client, owned, ALEX))
+
+    def test_a_refused_change_applies_nothing_else(self, client, owned):
+        r = client.patch(f"/api/people/{owned}", ALEX, json={"name": "Renamed", "owner_email": ""})
+        assert r.status_code == 403
+        assert tab(client, owned, ADMIN)["name"] == "Alex"
+
+    def test_editor_can_rename_sending_the_same_email(self, client, owned):
+        for same in ("alex@example.com", "Alex@Example.com"):
+            r = client.patch(f"/api/people/{owned}", ALEX, json={"name": "Alexander", "owner_email": same})
+            assert r.status_code == 200
+        assert tab(client, owned, ALEX)["name"] == "Alexander"
+        assert self.owner_of(client, owned) == "alex@example.com"
+
+    def test_editor_can_edit_without_sending_an_email(self, client, owned):
+        assert client.patch(f"/api/people/{owned}", ALEX, json={"name": "Al", "color": "#112233"}).status_code == 200
+        assert self.owner_of(client, owned) == "alex@example.com"
+
+    def test_editor_sending_empty_email_for_an_unowned_tab_is_no_change(self, client, people):
+        pid = people["Sam"]
+        client.put("/api/members", ADMIN, json={"email": ALEX, "display_name": "Alex", "role": "editor"})
+        assert client.patch(f"/api/people/{pid}", ALEX, json={"name": "Sammy", "owner_email": ""}).status_code == 200
+        assert client.patch(f"/api/people/{pid}", ALEX, json={"owner_email": ALEX}).status_code == 403
+
+    def test_admin_can_change_the_owner(self, client, owned):
+        assert client.patch(f"/api/people/{owned}", ADMIN, json={"owner_email": "Sam@Example.com"}).status_code == 200
+        assert self.owner_of(client, owned) == "sam@example.com"
+        assert client.patch(f"/api/people/{owned}", ADMIN, json={"owner_email": ""}).status_code == 200
+        assert self.owner_of(client, owned) is None
+
+    def test_non_admin_cannot_create_a_tab_with_an_owner(self, client, owned):
+        client.put("/api/members", ADMIN, json={"email": ALEX, "display_name": "Alex", "role": "editor"})
+        r = client.post("/api/people", ALEX, json={"name": "Taylor", "owner_email": "taylor@example.com"})
+        assert r.status_code == 403
+        assert "Taylor" not in [p["name"] for p in client.get("/api/people", ADMIN).json]
+        assert client.post("/api/people", ALEX, json={"name": "Taylor"}).status_code == 201
+        assert client.post("/api/people", ADMIN, json={"name": "Sasha", "owner_email": "Sasha@Example.com"}).status_code == 201
+
+    def test_lan_users_cannot_set_owner_emails(self, client, owned):
+        r = client.lan("patch", f"/api/people/{owned}", json={"owner_email": ""}, headers=self.CSRF)
+        assert r.status_code == 403
+        assert client.lan("post", "/api/people", json={"name": "Taylor", "owner_email": "j@example.com"}, headers=self.CSRF).status_code == 403
+        assert client.lan("patch", f"/api/people/{owned}", json={"name": "Lan"}, headers=self.CSRF).status_code == 200
+
+    def test_me_reports_admin(self, client, owned):
+        assert client.get("/api/me", ADMIN).json["admin"] is True
+        assert client.get("/api/me", ALEX).json["admin"] is False
+        assert client.get("/api/me", GRANDMA).json["admin"] is False
+        assert client.lan("get", "/api/me").json["admin"] is False
+
+
 # ------------------------------------------------------------------ companion feed
 class TestFeed:
     ITEM_KEYS = {"id", "name", "url", "store", "price", "occasion", "secret", "reserved_by", "reserved_by_email",

@@ -632,6 +632,7 @@ async function openSettings() {
 
 async function renderSettings() {
   const people = await api("/api/people");
+  $("#addPersonForm").owner_email.hidden = !state.me.admin;
   $("#peopleList").innerHTML = people.map((p, idx) => `
     <li>
       <input type="color" class="swatch" data-color-id="${p.id}" value="${colorOf(p)}" aria-label="Color for ${esc(p.name)}" title="Tab color">
@@ -668,9 +669,13 @@ async function onSettingsClick(e) {
         await api(`/api/people/${id}`, { method: "DELETE", body: {} });
       } else if (pb.dataset.pact === "edit") {
         const name = prompt("Name", p.name); if (name === null) return;
-        const owner = prompt("Their email (leave blank for none). Their own tab will hide purchases.", p.owner_email || "");
-        if (owner === null) return;
-        await api(`/api/people/${id}`, { method: "PATCH", body: { name, owner_email: owner } });
+        const body = { name };
+        if (state.me.admin) {
+          const owner = prompt("Their email (leave blank for none). Their own tab will hide purchases.", p.owner_email || "");
+          if (owner === null) return;
+          body.owner_email = owner;
+        }
+        await api(`/api/people/${id}`, { method: "PATCH", body });
       } else {
         await api(`/api/people/${id}`, { method: "PATCH", body: { move: pb.dataset.pact } });
       }
@@ -758,7 +763,7 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const f = e.target;
     try {
-      await api("/api/people", { method: "POST", body: { name: f.name.value, owner_email: f.owner_email.value, color: f.color.value } });
+      await api("/api/people", { method: "POST", body: { name: f.name.value, owner_email: state.me.admin ? f.owner_email.value : "", color: f.color.value } });
       f.reset(); await renderSettings();
     } catch (err) { $("#setErr").textContent = err.message; }
   });

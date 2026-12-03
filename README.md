@@ -85,7 +85,9 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
 3. Roles: emails in `ADMIN_EMAILS` and members marked "Can edit" in Settings are **editors**
    (add/edit/delete items, photos, tabs, archive). Everyone else Access lets in is a **shopper** (view,
    reserve, mark purchased, add secret ideas and edit their own).
-4. **Spoiler protection:** give a tab an owner email in Settings → Lists. When that person opens their
+4. **Spoiler protection:** an admin gives a tab an owner email in Settings → Lists (only emails in
+   `ADMIN_EMAILS` can set or change it, so an editor can't unhide their own tab; LAN users have no email, so
+   they never can). When that person opens their
    own tab, purchase and reservation state, buyer names and counts are stripped server-side, and secret
    ideas don't exist for them. Archiving purchased items is the reveal: History shows the owner who gave
    what. Secret ideas need a Cloudflare sign-in; LAN visitors can't see or add them.
