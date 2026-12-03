@@ -10,6 +10,8 @@ Environment:
   CF_AUD          Application Audience (AUD) tag of the Access app
   LAN_ROLE        editor | shopper | none   (default editor)
   LAN_NAME        display name for LAN users (default "Home")
+  ALLOWED_HOSTS   comma list of hostnames LAN requests may use; IP literals and
+                  localhost always work, any other Host gets 403 (DNS rebinding)
   FEED_TOKEN      bearer token for the companion feed (/api/feed); unset = no feed
   FEED_PEOPLE     comma list of tab names the feed exposes; empty = none
 
@@ -18,6 +20,7 @@ Photos are stored re-encoded as JPEG under DATA_DIR/photos (needs Pillow).
 import base64
 import csv
 import hmac
+import html
 import http.client
 import io
 import ipaddress
@@ -57,12 +60,16 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE, "data"))
 DB_PATH = os.path.join(DATA_DIR, "wishlist.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 PHOTO_MAX = 1600   # longest side of the stored photo, px
+PHOTO_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")  # decoders an upload may reach (browsers send JPEG)
 THUMB_MAX = 400    # longest side of the list thumbnail, px
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "").strip().rstrip("/").removeprefix("https://")
 CF_AUD = os.environ.get("CF_AUD", "").strip()
 LAN_ROLE = os.environ.get("LAN_ROLE", "editor").strip().lower()
 LAN_NAME = os.environ.get("LAN_NAME", "Home").strip() or "Home"
+# Names a LAN browser may use to reach us (case-insensitive, port ignored); see lan_host_ok().
+ALLOWED_HOSTS = {h.strip().lower().partition(":")[0].rstrip(".")
+                 for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
 FEED_TOKEN = os.environ.get("FEED_TOKEN", "").strip()
 FEED_PEOPLE = {n.strip().lower() for n in os.environ.get("FEED_PEOPLE", "").split(",") if n.strip()}
 
@@ -187,6 +194,32 @@ def _is_private(addr):
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
+def _bare_host(host):
+    """The host name from a Host header, lowercased, without port, brackets or trailing dot."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):  # [IPv6]:port
+        name, sep, rest = host[1:].partition("]")
+        return name if sep and (not rest or rest.startswith(":")) else ""
+    if host.count(":") == 1:
+        host = host.partition(":")[0]
+    return host.rstrip(".")
+
+
+def lan_host_ok():
+    """Whether a LAN request's Host is one we answer to: an IP literal, localhost, or a name in
+    ALLOWED_HOSTS. A DNS-rebinding page reaches us under its own name, so it fails this check."""
+    name = _bare_host(request.headers.get("Host"))
+    if not name:
+        return False
+    if name == "localhost" or name in ALLOWED_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
 def _verify_cf_token(token):
     client = jwk_client()
     if not (client and CF_AUD and jwt):
@@ -219,6 +252,8 @@ def resolve_user():
         return {"email": email, "name": name, "role": role, "source": "cloudflare"}
 
     if _is_private(request.remote_addr or "") and LAN_ROLE in ("editor", "shopper"):
+        if not lan_host_ok():
+            abort(403, "Unknown host.")
         return {"email": None, "name": LAN_NAME, "role": LAN_ROLE, "source": "lan"}
 
     abort(403, "Access denied.")
@@ -306,7 +341,7 @@ def err(e):
     if request.path.startswith("/api/"):
         return jsonify(error=e.description), e.code
     return (f"<!doctype html><meta name=viewport content='width=device-width'>"
-            f"<p style='font-family:sans-serif;padding:2rem'>{e.description}</p>"), e.code
+            f"<p style='font-family:sans-serif;padding:2rem'>{html.escape(str(e.description))}</p>"), e.code
 
 
 @app.errorhandler(405)
@@ -891,7 +926,7 @@ def upload_photo(iid):
     if not f:
         abort(400, "No photo received.")
     try:
-        img = Image.open(f.stream)
+        img = Image.open(f.stream, formats=PHOTO_FORMATS)
         img.load()
         img = _flatten(img)
     except Exception:  # noqa: BLE001 — anything Pillow can't decode is "not an image"

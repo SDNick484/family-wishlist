@@ -56,6 +56,10 @@ CF_AUD="${CF_AUD:-}"
 LAN_ROLE="${LAN_ROLE:-editor}"
 # Name shown for LAN users (who added an item, default "who got it").
 LAN_NAME="${LAN_NAME:-Home}"
+# Hostnames LAN browsers may use to reach the app, comma separated (port ignored). IP addresses
+# and localhost always work; a LAN request under any other name gets 403 (blocks DNS rebinding).
+# If you open it by a LAN name such as http://wishlist.example:8766, list that name here.
+ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 
 # Tabs created on the very first start only (manage them later in Settings).
 SEED_PEOPLE="${SEED_PEOPLE:-@@SEED_PEOPLE@@}"
@@ -90,7 +94,7 @@ depend() { need net; after firewall; }
 start_pre() {
   # Family colors (fill tabs without a color; Settings overrides). Override in /etc/conf.d/wishlist.
   : ${PERSON_COLORS:="@@PERSON_COLORS@@"}
-  export DATA_DIR=/var/lib/wishlist ADMIN_EMAILS CF_TEAM_DOMAIN CF_AUD LAN_ROLE LAN_NAME SEED_PEOPLE PERSON_COLORS \
+  export DATA_DIR=/var/lib/wishlist ADMIN_EMAILS CF_TEAM_DOMAIN CF_AUD LAN_ROLE LAN_NAME ALLOWED_HOSTS SEED_PEOPLE PERSON_COLORS \
     FEED_TOKEN FEED_PEOPLE
   checkpath -f -o wishlist -m 0640 /var/log/wishlist.log
 }

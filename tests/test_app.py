@@ -280,6 +280,30 @@ class TestPhotos:
         r = client.upload(iid, io.BytesIO(b"0" * (21 * 1024 * 1024)), filename="huge.jpg")
         assert r.status_code == 413 and "too large" in r.json["error"]
 
+    @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP", "GIF"])
+    def test_accepted_formats(self, client, people, fmt):
+        iid = add(client, people["Alex"]).json["id"]
+        buf = io.BytesIO()
+        Image.new("RGB", (300, 200), (10, 120, 200)).save(buf, fmt)
+        buf.seek(0)
+        r = client.upload(iid, buf, filename=f"photo.{fmt.lower()}")
+        assert r.status_code == 200 and r.json["photo_url"].endswith("?v=1")
+        assert not no_files(iid)
+
+    @pytest.mark.parametrize("fmt", ["TIFF", "BMP"])
+    def test_other_decoders_are_not_reachable(self, client, people, fmt):
+        # Pillow reads these fine; the upload refuses them anyway, like any non-photo.
+        iid = add(client, people["Alex"]).json["id"]
+        buf = io.BytesIO()
+        Image.new("RGB", (300, 200), (10, 120, 200)).save(buf, fmt)
+        buf.seek(0)
+        assert Image.open(io.BytesIO(buf.getvalue())).format == fmt
+        r = client.upload(iid, buf, filename=f"photo.{fmt.lower()}")
+        assert r.status_code == 400 and "isn't a photo" in r.json["error"]
+        assert no_files(iid)
+        items = client.get(f"/api/people/{people['Alex']}/items", ADMIN).json["items"]
+        assert [i["photo_url"] for i in items if i["id"] == iid] == [None]
+
     def test_photo_requires_sign_in(self, client, people):
         iid = add(client, people["Alex"]).json["id"]
         client.upload(iid, png())

@@ -36,6 +36,8 @@ SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, LAN requests are
   in `TestSpoilersMore`.
 - **Identity.** Email comes only from a verified Cloudflare Access JWT. Requests with any Cloudflare
   header or token never fall back to the LAN role. LAN users have no email, so they are never owners.
+  A LAN request gets its role only if its `Host` is an IP literal, `localhost`, or in `ALLOWED_HOSTS`
+  (`lan_host_ok()`, against DNS rebinding); otherwise 403 `Unknown host.`.
 - **Roles.** `editor` (in `ADMIN_EMAILS` or a member marked editor) can change things; everyone else
   is a `shopper` who can view, reserve, mark purchased and add secret ideas. Guard mutating routes
   with `@editor_required`, or `require_edit(item)` where the author of a secret idea may also act.
