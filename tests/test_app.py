@@ -194,6 +194,13 @@ class TestSettings:
         assert [p["name"] for p in tabs] == ["Alex", "Sam", "Jordan"]
         assert [p["color"] for p in tabs] == ["#1f4d3a", "#2563eb", None]
 
+    def test_seed_only_applies_to_a_brand_new_database(self, client, people):
+        for pid in people.values():
+            assert client.delete(f"/api/people/{pid}", ADMIN).status_code == 200
+        assert client.get("/api/people", ADMIN).json == []
+        wishlist.init_db()  # what a service restart does
+        assert client.get("/api/people", ADMIN).json == []
+
     def test_color_set_in_settings_survives_restart(self, client, people):
         client.patch(f"/api/people/{people['Sam']}", ADMIN, json={"color": "#ABCDEF"})
         wishlist.init_db()  # what a service restart does

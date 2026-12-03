@@ -148,6 +148,8 @@ def close_db(_exc):
 def init_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
+    # SEED_PEOPLE is for a brand-new database only: an existing one with every tab deleted stays empty.
+    brand_new = not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'people'").fetchone()
     # Upgrade databases created by earlier releases.
     for table, col, decl in (("people", "color", "TEXT"), ("items", "photo_ver", "INTEGER"),
                              ("items", "secret", "INTEGER NOT NULL DEFAULT 0"),
@@ -160,7 +162,7 @@ def init_db():
     conn.executescript(SCHEMA)
     conn.execute("PRAGMA journal_mode = WAL")
     seed = os.environ.get("SEED_PEOPLE", "")
-    if seed and conn.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 0:
+    if seed and brand_new:
         for i, name in enumerate(n.strip() for n in seed.split(",") if n.strip()):
             conn.execute("INSERT INTO people (name, position) VALUES (?, ?)", (name, i))
     # Default tab colors by name, e.g. "Alex=#1f4d3a,Sam|Sammy=#c62f3c".
