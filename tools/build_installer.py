@@ -29,7 +29,7 @@ KEYS = ("ADMIN_EMAILS", "SEED_PEOPLE", "PERSON_COLORS", "FEED_TOKEN", "FEED_PEOP
 
 def read_env(path):
     values = {}
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -80,7 +80,8 @@ def main():
             sys.exit(f"{key} contains a character that isn't allowed here: {val!r}")
         env[key] = val
 
-    s = open(TEMPLATE).read()
+    with open(TEMPLATE, encoding="utf-8") as f:
+        s = f.read()  # universal newlines: a CRLF checkout still reads as LF
     s = s.replace("@@PAYLOAD@@", payload())
     for key in KEYS:
         s = s.replace(f"@@{key}@@", env[key])
@@ -89,10 +90,10 @@ def main():
         sys.exit(f"template placeholders not filled: {leftover}")
 
     os.makedirs(os.path.dirname(args.output), exist_ok=True)
-    with open(args.output, "w", newline="\n") as f:
+    with open(args.output, "w", encoding="utf-8", newline="\n") as f:
         f.write(s)
     os.chmod(args.output, 0o755)
-    print(f"wrote {os.path.relpath(args.output, ROOT)} ({len(s.encode()):,} bytes)")
+    print(f"wrote {os.path.relpath(args.output, ROOT)} ({len(s.encode('utf-8')):,} bytes)")
 
 
 if __name__ == "__main__":

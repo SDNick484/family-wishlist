@@ -15,7 +15,7 @@ SVC_USER=wishlist
 [ "$(id -u)" = 0 ] || { echo "Run as root."; exit 1; }
 
 echo "==> Installing packages"
-apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography py3-pillow ca-certificates >/dev/null
+apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography py3-pillow ca-certificates logrotate >/dev/null
 
 echo "==> Service user and folders"
 id "$SVC_USER" >/dev/null 2>&1 || adduser -S -D -H -h "$DATA_DIR" -s /sbin/nologin "$SVC_USER"
@@ -96,6 +96,27 @@ start_pre() {
 }
 EOF
 chmod 755 /etc/init.d/wishlist
+
+# ---- BEGIN log rotation (installer-owned, rewritten on every run) ----
+echo "==> Log rotation"
+# OpenRC keeps /var/log/wishlist.log open, so copytruncate instead of renaming it.
+cat > /etc/logrotate.d/wishlist <<'LOGROTATE_EOF'
+/var/log/wishlist.log {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+LOGROTATE_EOF
+chmod 644 /etc/logrotate.d/wishlist
+# Alpine's logrotate runs from /etc/periodic/daily, which needs crond.
+rc-update add crond default >/dev/null 2>&1 || true
+rc-service crond status >/dev/null 2>&1 || rc-service crond start >/dev/null 2>&1 \
+  || echo "warning: crond did not start; /var/log/wishlist.log will not rotate until it runs"
+# ---- END log rotation ----
+
 rc-update add wishlist default >/dev/null 2>&1 || true
 rc-service wishlist restart >/dev/null 2>&1 || rc-service wishlist start
 

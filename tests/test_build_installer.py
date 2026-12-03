@@ -110,6 +110,32 @@ class TestGeneratedScript:
         assert not (tmp_path / "setup-wishlist.sh").exists()
 
 
+class TestEncodingAndNewlines:
+    def test_builds_the_same_under_a_non_utf8_locale(self, tmp_path):
+        # The template has an em dash and household names may have accents; neither may depend on the
+        # platform's default encoding (cp1252 on Windows, ASCII here with the locale forced to C).
+        env = tmp_path / "deploy.env"
+        env.write_text("ADMIN_EMAILS=me@example.com\nSEED_PEOPLE=Zo\u00eb,Ren\u00e9e\n", encoding="utf-8")
+        out = tmp_path / "setup-wishlist.sh"
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("LC_", "PYTHON"))}
+        clean.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", PYTHONIOENCODING="ascii:backslashreplace")
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "build_installer.py"),
+                            "--env", str(env), "-o", str(out)], env=clean, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        script = out.read_bytes().decode("utf-8")
+        assert 'SEED_PEOPLE="${SEED_PEOPLE:-Zo\u00eb,Ren\u00e9e}"' in script
+        assert "installer for an Alpine LXC" in script and "\u2014" in script
+
+    def test_crlf_template_still_builds_lf_only(self, tmp_path, monkeypatch):
+        template = tmp_path / "setup-wishlist.sh.in"
+        with open(os.path.join(ROOT, "deploy", "setup-wishlist.sh.in"), encoding="utf-8", newline="") as f:
+            template.write_bytes(f.read().replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+        assert b"\r\n" in template.read_bytes()
+        monkeypatch.setattr(build_installer, "TEMPLATE", str(template))
+        raw = build(tmp_path, monkeypatch, ENV).encode("utf-8")
+        assert b"\r" not in raw and raw.startswith(b"#!/bin/sh\n")
+
+
 class TestTemplate:
     template = open(os.path.join(ROOT, "deploy", "setup-wishlist.sh.in"), encoding="utf-8").read()
     exported = re.search(r"^\s*export ((?:.*\\\n)*.*)$", template, re.M).group(1).replace("\\\n", " ").split()
@@ -131,3 +157,16 @@ class TestTemplate:
         apk = re.search(r"apk add --no-cache (.+?) >", self.template).group(1).split()
         for pkg in ("py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "py3-pillow"):
             assert pkg in apk
+
+    def test_log_rotation_is_installed_and_crond_runs(self):
+        block = re.search(r"# ---- BEGIN log rotation.*?# ---- END log rotation ----", self.template, re.S).group(0)
+        apk = re.search(r"apk add --no-cache (.+?) >", self.template).group(1).split()
+        assert "logrotate" in apk
+        conf = re.search(r"<<'LOGROTATE_EOF'\n(.*?)\nLOGROTATE_EOF", block, re.S).group(1)
+        assert conf.startswith("/var/log/wishlist.log {")
+        for directive in ("weekly", "rotate 4", "compress", "missingok", "notifempty", "copytruncate"):
+            assert re.search(rf"^\s+{directive}$", conf, re.M)
+        assert "rc-update add crond default" in block and "rc-service crond start" in block
+        # a crond that is already running, or cannot start, must not abort the installer (set -e)
+        assert "rc-service crond status" in block
+        assert "/etc/conf.d/wishlist" not in block and "/var/lib/wishlist" not in block

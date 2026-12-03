@@ -5,6 +5,6 @@ updates:
     schedule:
       interval: monthly
   - package-ecosystem: pip
-    directory: /
+    directory: /   # covers requirements.txt and requirements-dev.txt
     schedule:
       interval: monthly
