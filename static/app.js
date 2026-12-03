@@ -4,12 +4,14 @@ const $ = (s, el = document) => el.querySelector(s);
 const state = { me: null, people: [], current: null, items: [], person: null, editing: null, buying: null,
   photo: { blob: null, remove: false, previewUrl: null }, link: { url: null, ticket: 0, found: null },
   loadedAt: 0, refreshing: false,
+  ids: [], // every item id the server last sent for this tab, in its order, pending deletes included
   view: "list", occasion: "" };
 
 const ICON = {
   link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   store: '<svg viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9M4 9v11h16V9M4 9h16M9 20v-6h6v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  grip: '<svg viewBox="0 0 24 24"><g fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></svg>',
 };
 
 function esc(s) {
@@ -217,6 +219,7 @@ async function selectPerson(id) {
   const data = await api(`/api/people/${id}/${view === "history" ? "history" : "items"}`);
   if (state.current !== id || state.view !== view) return; // the user moved on while this loaded
   state.person = data.person;
+  state.ids = data.items.map(i => i.id);
   state.items = pendingDeletes.hide(data.items);
   renderItems();
 }
@@ -225,7 +228,7 @@ async function refresh() {
   await loadPeople();
   if (state.current && state.people.some(p => p.id === state.current)) await selectPerson(state.current);
   else if (state.people[0]) await selectPerson(state.people[0].id);
-  else { state.person = null; state.items = []; renderItems(); }
+  else { state.person = null; state.items = []; state.ids = []; renderItems(); }
 }
 
 // Installed on a phone, the app sits open for days. Catch up when it comes back to the front.
@@ -282,6 +285,7 @@ function aboutHTML(about) {
 }
 
 function renderItems() {
+  endDrag(false); // the rows it was moving are about to be replaced
   const ul = $("#items"), empty = $("#empty");
   const p = state.person;
   const history = state.view === "history";
@@ -374,6 +378,8 @@ function itemHTML(i, canMove) {
   }
   acts.push('<span class="spacer"></span>');
   if (isEditor() && canMove && !i.purchased) {
+    // Dragging is for pointers and touch; the arrows stay for keyboards and screen readers.
+    acts.push(`<span class="handle" data-id="${i.id}" title="Drag to reorder" aria-hidden="true">${ICON.grip}</span>`);
     acts.push(`<button class="btn small" data-act="up" data-id="${i.id}" aria-label="Move up">↑</button>`);
     acts.push(`<button class="btn small" data-act="down" data-id="${i.id}" aria-label="Move down">↓</button>`);
   }
@@ -734,6 +740,86 @@ async function onListClick(e) {
   } catch (err) { toast(err.message); }
 }
 
+// ------------------------------------------------------------ drag to reorder
+// Pointer Events rather than HTML5 drag and drop, which phones don't support. Only rows with a
+// handle (the same ones that get the arrows) can be dragged or dropped on.
+
+// The whole order after a drop: dragId moves to just before beforeId, or to the end when it is null.
+function dropOrder(ids, dragId, beforeId) {
+  const out = ids.filter(id => id !== dragId);
+  const at = beforeId == null ? -1 : out.indexOf(beforeId);
+  out.splice(at < 0 ? out.length : at, 0, dragId);
+  return out;
+}
+
+// Where a drop at height y lands: before the first other row whose middle is below y, else at the end.
+// rows: [{ id, top, bottom }] in screen order, without the row being dragged.
+function dropBefore(rows, y) {
+  const r = rows.find(r => y < (r.top + r.bottom) / 2);
+  return r ? r.id : null;
+}
+
+// Sends the whole order, not just what is shown: bought items may be hidden by the checkbox, and an
+// item with a delete waiting out its undo window is still on the server, so it keeps its old slot.
+async function dropItem(dragId, beforeId) {
+  const ids = dropOrder(state.ids, dragId, beforeId);
+  const pos = new Map(ids.map((id, n) => [id, n]));
+  state.ids = ids;
+  state.items = state.items.map(i => ({ ...i, position: pos.get(i.id) ?? i.position }));
+  renderItems(); // show it where it was dropped while the request goes out
+  try {
+    await api(`/api/people/${state.person.id}/order`, { method: "PUT", body: { ids } });
+  } catch (err) { toast(err.message); }
+  await refresh().catch(() => {});
+}
+
+let drag = null;
+const dragRows = () => [...$("#items").querySelectorAll(".handle")].map(h => h.closest("li"));
+
+function startDrag(e) {
+  const handle = e.target.closest(".handle");
+  if (!handle || drag || !e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+  e.preventDefault();
+  const li = handle.closest("li");
+  const rows = dragRows();
+  const next = rows[rows.indexOf(li) + 1];
+  drag = { id: Number(handle.dataset.id), li, pointerId: e.pointerId, y: e.clientY, startY: e.clientY + scrollY,
+           next: next ? Number(next.querySelector(".handle").dataset.id) : null, before: undefined };
+  try { handle.setPointerCapture(e.pointerId); } catch { /* the move and up events still bubble here */ }
+  li.classList.add("dragging");
+  document.body.classList.add("reordering");
+}
+
+function moveDrag(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  e.preventDefault();
+  drag.y = e.clientY;
+  const edge = 56; // near the top or bottom of the screen, scroll so long lists can be crossed
+  if (e.clientY < edge) scrollBy(0, -12);
+  else if (e.clientY > innerHeight - edge) scrollBy(0, 12);
+  drag.li.style.transform = `translateY(${drag.y + scrollY - drag.startY}px)`;
+  const others = dragRows().filter(li => li !== drag.li);
+  drag.before = dropBefore(others.map(li => {
+    const r = li.getBoundingClientRect();
+    return { id: Number(li.querySelector(".handle").dataset.id), top: r.top, bottom: r.bottom };
+  }), drag.y);
+  for (const li of others) li.classList.remove("drop-before", "drop-after");
+  const mark = drag.before == null ? others.at(-1) : others.find(li => Number(li.querySelector(".handle").dataset.id) === drag.before);
+  if (mark) mark.classList.add(drag.before == null ? "drop-after" : "drop-before");
+}
+
+function endDrag(drop) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  d.li.classList.remove("dragging");
+  d.li.style.transform = "";
+  document.body.classList.remove("reordering");
+  for (const li of dragRows()) li.classList.remove("drop-before", "drop-after");
+  // Never moved, or dropped back where it was: nothing to send.
+  if (drop && d.before !== undefined && d.before !== d.next) dropItem(d.id, d.before);
+}
+
 // ------------------------------------------------------------ settings
 async function openSettings() {
   $("#setErr").textContent = "";
@@ -846,6 +932,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#archiveAllBtn").addEventListener("click", archiveAll);
   $("#items").addEventListener("click", onListClick);
+  $("#items").addEventListener("pointerdown", startDrag);
+  document.addEventListener("pointermove", moveDrag, { passive: false });
+  document.addEventListener("pointerup", e => { if (drag && e.pointerId === drag.pointerId) endDrag(true); });
+  document.addEventListener("pointercancel", e => { if (drag && e.pointerId === drag.pointerId) endDrag(false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && drag) endDrag(false); });
   $("#addBtn").addEventListener("click", () => state.person ? openItemDialog(null) : openSettings());
   $("#itemForm").addEventListener("submit", saveItem);
   $("#itemForm").addEventListener("change", e => {

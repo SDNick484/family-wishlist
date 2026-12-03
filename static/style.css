@@ -267,3 +267,20 @@ dialog.photo-dlg::backdrop { background: rgba(5, 8, 6, .85); }
   border-radius: 12px; margin: 0 auto; background: #fff;
 }
 .photo-dlg p { color: #fff; text-align: center; margin: 10px 0 0; font-weight: 600; }
+
+/* ---------- drag to reorder ---------- */
+.handle {
+  display: inline-grid; place-items: center; width: 34px; height: 32px; border-radius: 10px;
+  color: var(--muted); cursor: grab;
+  touch-action: none; /* a touch on the handle drags the item instead of scrolling the page */
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.handle:hover { background: var(--bg); color: var(--ink); }
+.handle svg { width: 20px; height: 20px; }
+body.reordering, body.reordering * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.item.dragging {
+  position: relative; z-index: 5; opacity: .92;
+  box-shadow: 0 10px 28px rgba(30, 40, 30, .22); outline: 2px solid var(--accent);
+}
+.item.drop-before { box-shadow: 0 -4px 0 -1px var(--accent), var(--shadow); }
+.item.drop-after { box-shadow: 0 4px 0 -1px var(--accent), var(--shadow); }

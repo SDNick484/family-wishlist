@@ -33,11 +33,11 @@ const ctx = vm.createContext({
 vm.runInContext(src, ctx, { filename: "app.js" });
 const { esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure, shouldRefresh,
         visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel, dataUrlBlob, createPendingDeletes,
-        pendingDeletes, deleteWithUndo, undoDelete, toast, UNDO_MS, aboutHTML } =
+        pendingDeletes, deleteWithUndo, undoDelete, toast, UNDO_MS, aboutHTML, dropOrder, dropBefore, dropItem } =
   vm.runInContext(`({ esc, money, host, inkFor, colorOf, SORTS, itemHTML, state, api, selectPerson, isAuthFailure,
                       shouldRefresh, visibleItems, occasionsIn, canAddIdea, linkFill, linkOfferLabel,
                       dataUrlBlob, createPendingDeletes, pendingDeletes, deleteWithUndo, undoDelete, toast,
-                      UNDO_MS, aboutHTML })`, ctx);
+                      UNDO_MS, aboutHTML, dropOrder, dropBefore, dropItem })`, ctx);
 
 const item = (over = {}) => ({
   id: 1, person_id: 1, name: "Thing", kind: "online", url: null, store: null, price: null, priority: 2,
@@ -547,4 +547,85 @@ test("sizes note is escaped, keeps its text, and is empty when blank", () => {
   const html = aboutHTML("Shirt: M\n<img src=x onerror=alert(1)> & \"red\"");
   assert.ok(html.includes("Shirt: M\n&lt;img src=x onerror=alert(1)&gt; &amp; &quot;red&quot;"));
   assert.ok(!html.includes("<img"));
+});
+
+// ------------------------------------------------------------ drag to reorder
+test("a drop puts the dragged item just before the one it was dropped on, or last", () => {
+  const ids = [1, 2, 3, 4, 5];
+  assert.deepEqual(dropOrder(ids, 4, 2), [1, 4, 2, 3, 5]); // up
+  assert.deepEqual(dropOrder(ids, 1, 4), [2, 3, 1, 4, 5]); // down
+  assert.deepEqual(dropOrder(ids, 2, 1), [2, 1, 3, 4, 5]); // to the top
+  assert.deepEqual(dropOrder(ids, 2, null), [1, 3, 4, 5, 2]); // past the last row
+  assert.deepEqual(dropOrder(ids, 3, 4), ids); // back where it was
+  assert.deepEqual(dropOrder(ids, 3, 99), [1, 2, 4, 5, 3]); // a row that has gone: the end
+  assert.deepEqual(ids, [1, 2, 3, 4, 5]); // the input is left alone
+});
+
+test("the drop target is the first row whose middle is below the pointer", () => {
+  const rows = [{ id: 7, top: 0, bottom: 100 }, { id: 8, top: 110, bottom: 210 }, { id: 9, top: 220, bottom: 320 }];
+  assert.equal(dropBefore(rows, -40), 7);
+  assert.equal(dropBefore(rows, 49), 7);
+  assert.equal(dropBefore(rows, 51), 8);
+  assert.equal(dropBefore(rows, 200), 9);
+  assert.equal(dropBefore(rows, 271), null);
+  assert.equal(dropBefore([], 10), null);
+});
+
+test("the drag handle follows the arrows: editors, manual order, open items only", () => {
+  as("editor");
+  const html = itemHTML(item({ id: 4 }), true);
+  assert.ok(html.includes('class="handle" data-id="4"'));
+  assert.ok(html.includes('aria-hidden="true"')); // the arrows are the accessible way to move
+  assert.ok(html.includes('data-act="up"') && html.includes('data-act="down"'));
+  assert.ok(!itemHTML(item(), false).includes('class="handle"'));
+  assert.ok(!itemHTML(item({ purchased: true, purchased_by: "G", purchased_at: 1 }), true).includes('class="handle"'));
+  as("shopper");
+  assert.ok(!itemHTML(item(), true).includes('class="handle"'));
+  as("editor", true); // an editor on their own tab can still reorder it
+  assert.ok(itemHTML(item(), true).includes('class="handle"'));
+});
+
+test("a drop sends every id on the tab, bought and pending-delete ones in their slots, then refreshes", async () => {
+  fresh();
+  as("editor");
+  const rows = [item({ id: 1, name: "A", position: 0 }), item({ id: 2, name: "B", position: 1 }),
+                item({ id: 3, name: "C", position: 2, purchased: true, purchased_by: "G", purchased_at: 1 }),
+                item({ id: 4, name: "D", position: 3 })];
+  const requests = [];
+  ctx.fetch = async (path, init) => {
+    requests.push([`${init.method} ${path}`, init.body && JSON.parse(init.body)]);
+    if (path === "/api/people") return reply(200, [{ id: 1, name: "Alex", count: rows.length }]);
+    if (path === "/api/people/1/items") return reply(200, { person: { id: 1, name: "Alex" }, items: rows });
+    return reply(200, { ok: true });
+  };
+  state.current = 1; state.view = "list";
+  await selectPerson(1);
+  assert.deepEqual([...state.ids], [1, 2, 3, 4]);
+  deleteWithUndo(rows[1]); // B waits out its undo window: gone from the screen, still on the server
+  assert.equal(names(state.items), "ACD");
+  requests.length = 0;
+  await dropItem(4, 1); // D dragged onto A
+  assert.deepEqual(requests[0], ["PUT /api/people/1/order", { ids: [4, 1, 2, 3] }]);
+  assert.deepEqual(requests.slice(1).map(r => r[0]), ["GET /api/people", "GET /api/people/1/items"]);
+  assert.equal(pendingDeletes.pending(), 1); // dragging doesn't end the undo window
+  undoDelete(2);
+  assert.equal(pendingDeletes.pending(), 0);
+});
+
+test("a refused order is reported and the list reloads", async () => {
+  fresh();
+  as("editor");
+  const rows = [item({ id: 1, name: "A" }), item({ id: 2, name: "B", position: 1 })];
+  const requests = [];
+  ctx.fetch = async (path, init) => {
+    requests.push(`${init.method} ${path}`);
+    if (init.method === "PUT") return reply(400, { error: "The list changed. Refresh and try again." });
+    if (path === "/api/people") return reply(200, [{ id: 1, name: "Alex", count: 2 }]);
+    return reply(200, { person: { id: 1, name: "Alex" }, items: rows });
+  };
+  state.current = 1; state.view = "list";
+  await selectPerson(1);
+  await dropItem(2, 1);
+  assert.deepEqual(requests.slice(-3), ["PUT /api/people/1/order", "GET /api/people", "GET /api/people/1/items"]);
+  assert.equal(names(state.items), "AB"); // the server's order again
 });
