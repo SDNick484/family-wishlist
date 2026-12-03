@@ -979,6 +979,66 @@ class TestSpoilersMore:
         assert client.get("/api/me", GRANDMA).json["admin"] is False
         assert client.lan("get", "/api/me").json["admin"] is False
 
+    # moving items between tabs
+    def test_owner_gets_one_403_for_moving_anything_off_their_tab(self, client, owned, people, bought):
+        """Open, reserved, purchased, and secret (archived, so visible to them) items all answer the
+        same, whatever the destination, and nothing moves."""
+        open_ = next(i["id"] for i in items_of(client, owned, ALEX) if i["name"] == "Open")
+        held = add(client, owned, name="Held").json["id"]
+        reserve(client, held, by="Grandma")
+        given = idea(client, owned, name="Surprise").json["id"]
+        client.post(f"/api/items/{given}/purchase", GRANDMA, json={"by": "Grandma"})
+        client.post(f"/api/items/{given}/archive", ADMIN)
+        answers = set()
+        for iid in (open_, held, bought, given):
+            for body in ({"person_id": people["Sam"]}, {"person_id": owned}, {"person_id": 99999}, {}):
+                r = client.post(f"/api/items/{iid}/transfer", ALEX, json=body)
+                answers.add((r.status_code, r.get_data()))
+        assert answers == {(403, b'{"error":"Someone else has to move items off your own list."}\n')}
+        assert {i["id"] for i in items_of(client, owned, GRANDMA)} == {open_, held, bought}
+        assert [i["id"] for i in history(client, owned, GRANDMA)] == [given]
+        assert items_of(client, people["Sam"]) == []
+
+    def test_bought_item_moved_onto_owners_tab_shows_them_nothing(self, client, owned, people):
+        sam = people["Sam"]
+        bought = add(client, sam, name="Bought", price=40).json["id"]
+        held = add(client, sam, name="Held", price=9).json["id"]
+        client.post(f"/api/items/{bought}/purchase", GRANDMA, json={"by": "Grandma"})
+        reserve(client, held, by="Grandma")
+        for iid in (bought, held):
+            assert client.post(f"/api/items/{iid}/transfer", ADMIN, json={"person_id": owned}).json == {"ok": True}
+        mine = items_of(client, owned, ALEX)
+        assert {i["id"] for i in mine} == {bought, held} and all(self.hidden(i) for i in mine)
+        t = tab(client, owned, ALEX)
+        assert t["count"] == 2 and not {"bought", "reserved", "remaining"} & set(t)
+        for path in ("/api/people", f"/api/people/{owned}/items", f"/api/people/{owned}/history"):
+            assert "Grandma" not in client.get(path, ALEX).get_data(as_text=True), path
+        # everyone else still sees the gift state on its new tab
+        t = tab(client, owned, GRANDMA)
+        assert (t["bought"], t["reserved"]) == (1, 1)
+
+    def test_owner_moving_a_bought_item_onto_their_own_tab_learns_nothing(self, client, owned, people):
+        # Alex is an editor, so may move items onto their own tab; the answer is the same either way
+        sam = people["Sam"]
+        bought, open_ = add(client, sam, name="Bought").json["id"], add(client, sam, name="Open").json["id"]
+        client.post(f"/api/items/{bought}/purchase", GRANDMA, json={"by": "Grandma"})
+        a = client.post(f"/api/items/{bought}/transfer", ALEX, json={"person_id": owned})
+        b = client.post(f"/api/items/{open_}/transfer", ALEX, json={"person_id": owned})
+        assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.json == {"ok": True}
+        assert all(self.hidden(i) for i in items_of(client, owned, ALEX))
+
+    def test_hidden_item_answers_transfer_like_a_missing_one(self, client, owned, people, bought):
+        removed = add(client, owned, name="Removed").json["id"]
+        reserve(client, removed, by="Grandma")
+        client.delete(f"/api/items/{removed}", ALEX)
+        secret = idea(client, owned, name="Surprise").json["id"]
+        for iid in (secret, removed):
+            for body in ({"person_id": people["Sam"]}, {"person_id": owned}, {}):
+                a = client.post(f"/api/items/{iid}/transfer", ALEX, json=body)
+                b = client.post("/api/items/99999/transfer", ALEX, json=body)
+                assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()), (iid, body)
+                assert a.status_code == 404
+        assert {i["id"] for i in items_of(client, owned, GRANDMA)} >= {secret, removed}
 
 # ------------------------------------------------------------------ companion feed
 class TestFeed:
