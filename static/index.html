@@ -88,6 +88,7 @@
         </select>
       </label>
     </div>
+    <label>How many<input name="quantity" type="number" min="1" max="99" step="1" inputmode="numeric" placeholder="1"></label>
     <label>Notes<textarea name="notes" rows="2" maxlength="1000" placeholder="Size, color, model…"></textarea></label>
     <label>Occasion<input name="occasion" maxlength="60" placeholder="e.g. Christmas, Birthday" list="occasionList"></label>
     <datalist id="occasionList"></datalist>
@@ -117,6 +118,7 @@
     <h2 id="buyTitle">Mark as purchased</h2>
     <p id="buyWhat" class="muted"></p>
     <label><span id="buyLabel">Who got it?</span><input name="by" maxlength="80" required></label>
+    <label id="buyCountRow" hidden>How many?<input name="count" type="number" min="1" max="99" step="1" inputmode="numeric"></label>
     <p class="form-error" id="buyErr"></p>
     <div class="actions">
       <button type="button" class="ghost" data-close>Cancel</button>

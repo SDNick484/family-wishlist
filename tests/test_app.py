@@ -357,9 +357,12 @@ def test_upgrade_from_first_release_schema(tmp_path, monkeypatch):
     assert "about" in people_cols
     cols = [r[1] for r in conn.execute("PRAGMA table_info(items)")]
     for col in ("photo_ver", "secret", "created_by_email", "reserved_by", "reserved_by_email", "reserved_at",
-                "occasion", "archived_at"):
+                "occasion", "archived_at",
+                "quantity"):
         assert col in cols, col
     assert conn.execute("SELECT secret, archived_at FROM items").fetchall() == [(0, None)]
+    assert conn.execute("SELECT quantity FROM items").fetchall() == [(None,)]  # NULL: wants one
+    assert conn.execute("SELECT COUNT(*) FROM item_claims").fetchone() == (0,)
     assert conn.execute("SELECT name FROM items").fetchall() == [("Kept",)]
     assert conn.execute("SELECT about FROM people").fetchall() == [(None,)]
     # "Sam|Sammy" in PERSON_COLORS matches the alias

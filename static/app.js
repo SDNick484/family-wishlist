@@ -368,7 +368,7 @@ function renderItems() {
   const total = state.items.length;
   const bought = state.items.filter(i => i.purchased).length;
   const reserved = state.items.filter(i => !i.purchased && i.reserved_by).length;
-  const remaining = state.items.filter(i => !i.purchased).reduce((s, i) => s + (i.price || 0), 0);
+  const remaining = toSpend(state.items);
   $("#summary").innerHTML = history ? `<b>${total}</b> gift${total === 1 ? "" : "s"} given`
     : p.is_me ? `<b>${total}</b> item${total === 1 ? "" : "s"} on your list`
     : `<b>${total - bought}</b> still wanted${reserved ? ` · <b>${reserved}</b> reserved` : ""} · ` +
@@ -390,6 +390,30 @@ function renderItems() {
   }
 }
 
+// Quantities: an item that wants several (or did when it was claimed) records purchases and reservations
+// per buyer, each for some units, in i.claims. The owner's own tab gets the quantity but never claims.
+const countsUnits = i => (i.quantity || 1) > 1 || (i.claims || []).length > 0;
+const myClaim = (i, kind) => (i.claims || []).find(c => c.kind === kind && c.mine) || null;
+// Units still free to buy or reserve; an item the owner took off the list takes no new claims.
+const unitsFree = i => i.removed_by_owner ? 0
+  : Math.max(0, (i.quantity || 1) - (i.bought_count || 0) - (i.reserved_count || 0));
+// What is left to spend on a tab: the price of every unit not yet bought.
+const toSpend = items => items.filter(i => !i.purchased)
+  .reduce((s, i) => s + (i.price || 0) * Math.max(0, (i.quantity || 1) - (i.bought_count || 0)), 0);
+
+function claimsHTML(i) {
+  const q = i.quantity || 1, held = i.reserved_count || 0;
+  const rows = (i.claims || []).map(c => {
+    const buy = c.kind === "purchase";
+    const undo = c.mine || isEditor()
+      ? `<button class="btn small" data-act="${buy ? "unbuy" : "release"}" data-id="${i.id}" data-claim="${Number(c.id)}">${buy ? "Undo" : "Release"}</button>`
+      : "";
+    return `<div class="got${buy ? "" : " reserved"}">${buy ? ICON.check + "Got" : "Reserved"} by ${esc(c.by)} ×${Number(c.count)} · ${day(c.at)} ${undo}</div>`;
+  });
+  return `<div class="got">${Number(i.bought_count || 0)} of ${Number(q)} bought${held ? ` · ${Number(held)} reserved` : ""}</div>` +
+    rows.join("");
+}
+
 function itemHTML(i, canMove) {
   const p = state.person;
   const name = i.kind === "online" && i.url
@@ -399,9 +423,10 @@ function itemHTML(i, canMove) {
     ? `<span class="where">${ICON.link}${esc(host(i.url) || "Online")}</span>`
     : `<span class="where">${ICON.store}${esc(i.store || "In store")}</span>`;
   const stars = `<span class="stars" title="Priority">${"★".repeat(4 - i.priority)}</span>`;
-  const tags = (i.occasion ? `<span class="tag">${esc(i.occasion)}</span>` : "") +
+  const tags = ((i.quantity || 1) > 1 ? `<span class="tag">Wants ${Number(i.quantity)}</span>` : "") +
+    (i.occasion ? `<span class="tag">${esc(i.occasion)}</span>` : "") +
     (i.secret ? `<span class="idea">Secret idea from ${esc(i.created_by || "someone")}</span>` : "") +
-    (i.removed_by_owner ? `<span class="removed">Removed from list after ${i.purchased ? "purchase" : "it was reserved"}</span>` : "");
+    (i.removed_by_owner ? `<span class="removed">Removed from list after ${i.purchased || i.bought_count ? "purchase" : "it was reserved"}</span>` : "");
 
   const btn = (act, label, cls = "btn small") => `<button class="${cls}" data-act="${act}" data-id="${i.id}">${label}</button>`;
   const acts = [];
@@ -410,6 +435,12 @@ function itemHTML(i, canMove) {
     // Archiving ends the surprise, so the giver shows on the owner's own tab too.
     got = `<div class="got">${ICON.check}Given by ${esc(i.purchased_by)} · ${day(i.purchased_at)}</div>`;
     if (isEditor() && !p.is_me) acts.push(btn("restore", "Restore"));
+  } else if (!p.is_me && countsUnits(i)) {
+    got = claimsHTML(i);
+    const free = unitsFree(i);
+    if (free || myClaim(i, "reserve")) acts.push(btn("buy", "Mark purchased", "btn buy"));
+    if (free) acts.push(btn("reserve", "Reserve"));
+    if (i.purchased && isEditor()) acts.push(btn("archive", "Archive"));
   } else if (!p.is_me) {
     if (i.purchased) {
       got = `<div class="got">${ICON.check}Got by ${esc(i.purchased_by)} · ${day(i.purchased_at)}</div>`;
@@ -476,6 +507,7 @@ function openItemDialog(item) {
     f.store.value = item.store || "";
     f.price.value = item.price ?? "";
     f.priority.value = String(item.priority);
+    f.quantity.value = item.quantity > 1 ? String(item.quantity) : "";
     f.notes.value = item.notes || "";
   }
   f.occasion.value = item ? item.occasion || "" : state.occasion;
@@ -497,6 +529,10 @@ function openItemDialog(item) {
   f.name.focus();
 }
 
+// The "How many" field: blank means one; anything that isn't a whole number goes to the server as is
+// (null for junk), which answers with the reason.
+const quantityOf = v => String(v ?? "").trim() === "" ? 1 : Number(v);
+
 async function saveItem(e) {
   e.preventDefault();
   const f = e.target;
@@ -506,6 +542,7 @@ async function saveItem(e) {
     url: kind === "online" ? f.url.value : "",
     store: kind === "store" ? f.store.value : "",
     price: f.price.value, priority: f.priority.value, notes: f.notes.value, occasion: f.occasion.value,
+    quantity: quantityOf(f.quantity.value),
   };
   const secret = !state.editing && !$("#secretRow").hidden && f.secret.checked;
   const from = state.person.id;
@@ -719,7 +756,14 @@ function openBuyDialog(item, mode = "buy") {
   $("#buySubmit").textContent = reserve ? "Reserve" : "Mark purchased";
   $("#buyWhat").textContent = `${item.name} for ${state.person.name}` +
     (reserve ? ". Others will see it's taken until you mark it purchased or release it." : "");
-  f.by.value = (item.reserved_mine && item.reserved_by) || store.get("wl.buyer") ||
+  const units = countsUnits(item), held = units ? myClaim(item, "reserve") : null;
+  $("#buyCountRow").hidden = !units;
+  if (units) {
+    // Buying uses up your own reservation first, so its units are yours to buy on top of what's free.
+    f.count.max = String(Math.max(1, unitsFree(item) + (reserve || !held ? 0 : held.count)));
+    f.count.value = String(!reserve && held ? held.count : 1);
+  }
+  f.by.value = (held && held.by) || (!units && item.reserved_mine && item.reserved_by) || store.get("wl.buyer") ||
     (state.me.source === "lan" ? "" : state.me.name);
   $("#buyDlg").showModal();
   f.by.focus(); f.by.select();
@@ -729,9 +773,10 @@ async function saveBuy(e) {
   e.preventDefault();
   const by = e.target.by.value.trim();
   const { item, reserve } = state.buying;
+  const body = reserve ? { reserved: true, by } : { purchased: true, by };
+  if (countsUnits(item)) body.count = Number(e.target.count.value);
   try {
-    await api(`/api/items/${item.id}/${reserve ? "reserve" : "purchase"}`,
-              { method: "POST", body: reserve ? { reserved: true, by } : { purchased: true, by } });
+    await api(`/api/items/${item.id}/${reserve ? "reserve" : "purchase"}`, { method: "POST", body });
     if (state.me.source === "lan") store.set("wl.buyer", by);
     $("#buyDlg").close();
     toast(reserve ? "Reserved" : "Marked as purchased");
@@ -763,15 +808,23 @@ async function onListClick(e) {
       case "reserve": return openBuyDialog(item, "reserve");
       case "photo": return openPhoto(item);
       case "edit": return openItemDialog(item);
-      case "unbuy":
-        if (!confirm(`Undo "${item.name}" being purchased by ${item.purchased_by}?`)) return;
-        await api(`/api/items/${item.id}/purchase`, { method: "POST", body: { purchased: false } });
+      case "unbuy": {
+        // An item that wants several says whose purchase (claim) to undo.
+        const c = (item.claims || []).find(x => x.id === Number(b.dataset.claim));
+        if (!confirm(`Undo "${item.name}" being purchased by ${c ? c.by : item.purchased_by}?`)) return;
+        await api(`/api/items/${item.id}/purchase`,
+                  { method: "POST", body: c ? { purchased: false, claim_id: c.id } : { purchased: false } });
         break;
-      case "release":
-        if (!confirm(item.reserved_mine ? `Release "${item.name}" so someone else can get it?`
-          : `Release ${item.reserved_by}'s reservation of "${item.name}"?`)) return;
-        await api(`/api/items/${item.id}/reserve`, { method: "POST", body: { reserved: false } });
+      }
+      case "release": {
+        const c = (item.claims || []).find(x => x.id === Number(b.dataset.claim));
+        const mine = c ? c.mine : item.reserved_mine;
+        if (!confirm(mine ? `Release "${item.name}" so someone else can get it?`
+          : `Release ${c ? c.by : item.reserved_by}'s reservation of "${item.name}"?`)) return;
+        await api(`/api/items/${item.id}/reserve`,
+                  { method: "POST", body: c ? { reserved: false, claim_id: c.id } : { reserved: false } });
         break;
+      }
       case "archive": case "restore":
         await api(`/api/items/${item.id}/archive`, { method: "POST", body: { archived: b.dataset.act === "archive" } });
         toast(b.dataset.act === "archive" ? "Moved to History" : "Back on the list");
