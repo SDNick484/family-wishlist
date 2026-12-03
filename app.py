@@ -789,6 +789,42 @@ def archive_purchased(pid):
     return jsonify(archived=cur.rowcount)
 
 
+OWN_TRANSFER = "Someone else has to move items off your own list."
+
+
+@app.post("/api/items/<int:iid>/transfer")
+@editor_required
+def transfer_item(iid):
+    """Move an item filed on the wrong tab to another one. It keeps its purchase, reservation, secret,
+    occasion and photo (photos are keyed by item id), and goes to the end of the new tab's order."""
+    item = get_item(iid)
+    if is_owner(get_person(item["person_id"])):
+        # One answer for every item on their own tab: anything else would tell bought from open, and
+        # moving a bought item to another tab would let them read its state there.
+        abort(403, OWN_TRANSFER)
+    pid = json_body().get("person_id")
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        abort(400, "person_id must be a list id.")
+    if not 0 < pid <= SQLITE_MAX_INT:
+        abort(404, "No such list.")
+    get_person(pid)
+    if pid == item["person_id"]:
+        abort(400, "It's already on that list.")
+    if item["archived_at"]:
+        abort(400, "Archived items aren't on the list. Restore it first.")
+    if item["removed_by_owner"]:
+        abort(400, "Removed items can't be moved.")
+    # Guarded, so an archive or owner removal landing in between leaves the item where it was.
+    cur = db().execute("UPDATE items SET person_id = ?, position = (SELECT COALESCE(MAX(position), -1) + 1 "
+                       "FROM items WHERE person_id = ?) WHERE id = ? AND person_id = ? AND archived_at IS NULL "
+                       "AND removed_by_owner = 0", (pid, pid, iid, item["person_id"]))
+    db().commit()
+    if cur.rowcount == 0:
+        abort(400, "That item just changed. Refresh and try again.")
+    # Never the item: on its new tab it may be hidden from the person who moved it.
+    return jsonify(ok=True)
+
+
 # ---------------------------------------------------------------- companion feed
 # One trusted service on the LAN (FEED_TOKEN) reads the tabs in FEED_PEOPLE with their full gift
 # state and reserves or buys on someone's behalf. Its reservations and purchases carry no email,

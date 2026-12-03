@@ -416,6 +416,12 @@ function openItemDialog(item) {
     f.notes.value = item.notes || "";
   }
   f.occasion.value = item ? item.occasion || "" : state.occasion;
+  // Editors can move an item filed on the wrong tab, but never off their own (the server refuses).
+  const movable = !!item && isEditor() && !state.person.is_me && !item.archived_at && !item.removed_by_owner
+    && state.people.length > 1;
+  $("#tabRow").hidden = !movable;
+  f.person.innerHTML = movable ? state.people.map(p =>
+    `<option value="${Number(p.id)}"${p.id === state.person.id ? " selected" : ""}>${esc(p.name)}</option>`).join("") : "";
   resetPhoto(item && item.thumb_url);
   resetLink(item && item.url);
   // Suggest stores already used on any visible list
@@ -439,6 +445,8 @@ async function saveItem(e) {
     price: f.price.value, priority: f.priority.value, notes: f.notes.value, occasion: f.occasion.value,
   };
   const secret = !state.editing && !$("#secretRow").hidden && f.secret.checked;
+  const from = state.person.id;
+  const dest = state.editing && !$("#tabRow").hidden ? Number(f.person.value) : from;
   const submit = f.querySelector('button[type="submit"]');
   submit.disabled = true;
   try {
@@ -461,9 +469,21 @@ async function saveItem(e) {
       await refresh();
       return;
     }
+    let moved = null;
+    if (dest !== from) {
+      try {
+        await api(`/api/items/${saved.id}/transfer`, { method: "POST", body: { person_id: dest } });
+        moved = state.people.find(p => p.id === dest);
+      } catch (err) {
+        state.editing = saved;
+        $("#itemErr").textContent = `Item saved, but it didn't move: ${err.message}`;
+        await refresh();
+        return;
+      }
+    }
     store.set("wl.kind", kind);
     $("#itemDlg").close();
-    toast(state.editing ? "Saved" : "Added");
+    toast(moved ? `Moved to ${moved.name}` : state.editing ? "Saved" : "Added");
     await refresh();
   } catch (err) { $("#itemErr").textContent = err.message; }
   finally { submit.disabled = false; }
