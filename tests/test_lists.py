@@ -638,9 +638,9 @@ class TestSpoilersMore:
         client.patch(f"/api/people/{owned}", ADMIN, json={"owner_email": ""})
         assert tab(client, owned, ALEX)["is_me"] is False
 
-    def test_lan_visitors_are_never_treated_as_an_owner(self, client, owned, bought):
-        # Documents current behavior: someone at home on the LAN address sees purchase state
-        # for every tab, including their own. LAN_ROLE=none closes this.
+    def test_lan_visitors_who_have_not_picked_a_tab_are_not_an_owner(self, client, owned, bought):
+        # A LAN visitor has no email: until they say which tab is theirs (see the LAN tab tests at the
+        # end of this class) they see purchase state for every tab. LAN_ROLE=none, the default, closes this.
         data = client.lan("get", f"/api/people/{owned}/items").json
         assert data["person"]["is_me"] is False
         assert any(i["purchased"] for i in data["items"])
@@ -1094,6 +1094,149 @@ class TestSpoilersMore:
         assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.status_code == 400
         assert put([mixed[n] for n in ("C", "B", "Kite", "A")]).status_code == 200
         assert order(client, owned, GRANDMA) == ["C", "B", "Kite", "Idea", "A"]
+
+    # LAN visitors: the tab they pick as theirs gets exactly the owner treatment
+    @staticmethod
+    def lan_pick(client, pid):
+        r = client.lan("post", "/api/lan-tab", json={"person_id": pid}, headers={"X-Wishlist": "1"})
+        assert r.status_code == 200
+        return r
+
+    @staticmethod
+    def lan(client, method, path, json=None):
+        kw = {"headers": {"X-Wishlist": "1"}, "json": json if json is not None else {}} if method != "get" else {}
+        return client.lan(method, path, **kw)
+
+    @staticmethod
+    def lan_upload(client, iid):
+        return client.c.post(f"/api/items/{iid}/photo", data={"photo": (png(), "photo.png")},
+                             headers={"X-Wishlist": "1"}, content_type="multipart/form-data",
+                             environ_base={"REMOTE_ADDR": LAN_IP})
+
+    def lan_views(self, client, owned):
+        return ("/api/me", "/api/people", f"/api/people/{owned}/items", f"/api/people/{owned}/history",
+                "/api/occasions", "/api/export.csv")
+
+    def test_lan_picked_tab_shows_no_state_anywhere(self, client, owned, bought):
+        held = add(client, owned, name="Held", occasion="Hush").json["id"]
+        reserve(client, held, by="Grandma")
+        self.lan_pick(client, owned)
+        t = {p["id"]: p for p in self.lan(client, "get", "/api/people").json}[owned]
+        assert t["is_me"] is True and t["count"] == 3
+        assert not {"bought", "reserved", "remaining"} & set(t)
+        data = self.lan(client, "get", f"/api/people/{owned}/items").json
+        assert data["person"]["is_me"] is True and len(data["items"]) == 3
+        assert all(self.hidden(i) for i in data["items"])
+        rows = list(csv.DictReader(io.StringIO(self.lan(client, "get", "/api/export.csv").get_data(as_text=True))))
+        assert {r["status"] for r in rows if r["list"] == "Alex"} == {"wanted"}
+        for path in self.lan_views(client, owned):
+            assert "Grandma" not in self.lan(client, "get", path).get_data(as_text=True), path
+
+    def test_lan_picked_tab_mutation_responses_hide_state(self, client, owned, bought):
+        self.lan_pick(client, owned)
+        r = self.lan(client, "patch", f"/api/items/{bought}", {"notes": "size M"})
+        assert r.status_code == 200 and self.hidden(r.json)
+        up = self.lan_upload(client, bought)
+        assert up.status_code == 200 and self.hidden(up.json)
+        assert self.hidden(self.lan(client, "delete", f"/api/items/{bought}/photo").json)
+
+    def test_lan_picked_tab_cannot_be_probed(self, client, owned, bought):
+        self.lan_pick(client, owned)
+        open_ = next(i["id"] for i in items_of(client, owned) if i["name"] == "Open")
+        reserved = add(client, owned, name="Held").json["id"]
+        reserve(client, reserved, by="Grandma")
+        for path, body in (("/api/items/{}/purchase", {}), ("/api/items/{}/purchase", {"purchased": False}),
+                           ("/api/items/{}/reserve", {}), ("/api/items/{}/reserve", {"reserved": False}),
+                           ("/api/items/{}/archive", {}), ("/api/items/{}/archive", {"archived": False})):
+            answers = {(r.status_code, r.get_data()) for iid in (bought, reserved, open_)
+                       for r in [self.lan(client, "post", path.format(iid), body)]}
+            assert len(answers) == 1 and next(iter(answers))[0] == 403, path
+            assert b"Grandma" not in next(iter(answers))[1]
+        assert self.lan(client, "post", f"/api/people/{owned}/archive").status_code == 403
+        theirs = {i["id"]: i for i in items_of(client, owned, GRANDMA)}
+        assert (theirs[bought]["purchased_by"], theirs[reserved]["reserved_by"]) == ("Grandma", "Grandma")
+        assert history(client, owned) == []
+
+    def test_lan_picked_tab_delete_keeps_bought_items_for_the_buyer(self, client, owned, bought):
+        self.lan_pick(client, owned)
+        client.upload(bought, png())
+        open_ = next(i["id"] for i in items_of(client, owned) if i["name"] == "Open")
+        a, b = self.lan(client, "delete", f"/api/items/{bought}"), self.lan(client, "delete", f"/api/items/{open_}")
+        assert (a.status_code, a.json) == (b.status_code, b.json) == (200, {"ok": True})
+        assert self.lan(client, "get", f"/api/people/{owned}/items").json["items"] == []
+        assert [(i["name"], i["removed_by_owner"]) for i in items_of(client, owned, GRANDMA)] == [("Bought", True)]
+        # ...and the kept item now answers exactly like a missing id
+        for method, path, body in (("delete", "/api/items/{}", {}), ("patch", "/api/items/{}", {"notes": "x"}),
+                                   ("get", "/photos/{}/full", None)):
+            a = self.lan(client, method, path.format(bought), body)
+            b = self.lan(client, method, path.format(99999), body)
+            assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.status_code == 404, path
+
+    def test_lan_picked_tab_hides_owner_removed_occasions(self, client, owned):
+        kite = add(client, owned, name="Kite", occasion="Hush").json["id"]
+        client.post(f"/api/items/{kite}/purchase", GRANDMA, json={"by": "Grandma"})
+        client.delete(f"/api/items/{kite}", ALEX)
+        assert "Hush" in self.lan(client, "get", "/api/occasions").json  # not picked: not the owner
+        self.lan_pick(client, owned)
+        assert self.lan(client, "get", "/api/occasions").json == []
+
+    def test_lan_picked_tab_sees_the_giver_once_archived(self, client, owned, bought):
+        self.lan_pick(client, owned)
+        assert self.lan(client, "get", f"/api/people/{owned}/history").json["items"] == []
+        client.post(f"/api/people/{owned}/archive", ADMIN)
+        hist = self.lan(client, "get", f"/api/people/{owned}/history").json["items"]
+        assert [(i["name"], i["purchased_by"]) for i in hist] == [("Bought", "Grandma")]
+
+    def test_lan_picked_tab_views_are_byte_identical_whatever_shoppers_do(self, client, owned, bought):
+        kite = add(client, owned, name="Kite", occasion="Birthday", price=7).json["id"]
+        ball = add(client, owned, name="Ball").json["id"]
+        client.upload(kite, png())
+        self.lan_pick(client, owned)
+
+        def snapshot():
+            out = {p: (r.status_code, r.get_data()) for p in self.lan_views(client, owned)
+                   for r in [self.lan(client, "get", p)]}
+            for path in ("/api/items/{}/purchase", "/api/items/{}/reserve"):
+                for iid in (kite, ball, bought):
+                    r = self.lan(client, "post", path.format(iid))
+                    out[(path, iid)] = (r.status_code, r.get_data())
+            for size in ("full", "thumb"):
+                r = self.lan(client, "get", f"/photos/{kite}/{size}")
+                out[size] = (r.status_code, r.get_data())
+            return out
+
+        before = snapshot()
+        for step in (lambda: reserve(client, kite, by="Aunt"),
+                     lambda: client.post(f"/api/items/{kite}/purchase", GRANDMA, json={"by": "Aunt"}),
+                     lambda: reserve(client, ball, by="Uncle"), lambda: reserve(client, ball, reserved=False),
+                     lambda: client.post(f"/api/items/{bought}/purchase", GRANDMA, json={"purchased": False})):
+            assert step().status_code == 200
+            assert snapshot() == before
+
+    def test_lan_visitor_sees_state_on_other_tabs_and_after_switching(self, client, owned, people, bought):
+        iid = add(client, people["Sam"]).json["id"]
+        client.post(f"/api/items/{iid}/purchase", GRANDMA, json={"by": "Grandma"})
+        self.lan_pick(client, owned)
+        assert self.lan(client, "get", f"/api/people/{people['Sam']}/items").json["items"][0]["purchased_by"] == "Grandma"
+        # picking is not authentication: another pick (or "just looking") ends the protection
+        for pid in (people["Sam"], None):
+            self.lan_pick(client, pid)
+            data = self.lan(client, "get", f"/api/people/{owned}/items").json
+            assert data["person"]["is_me"] is False and any(i["purchased"] for i in data["items"])
+
+    def test_lan_visitors_never_see_secret_ideas_whatever_they_pick(self, client, owned, people):
+        idea(client, owned, name="Drone")
+        for pid in (owned, people["Sam"], None):
+            self.lan_pick(client, pid)
+            for path in ("/api/people", f"/api/people/{owned}/items", "/api/export.csv"):
+                assert "Drone" not in self.lan(client, "get", path).get_data(as_text=True)
+            assert {p["id"]: p for p in self.lan(client, "get", "/api/people").json}[owned]["count"] == 0
+
+    def test_lan_pick_changes_nothing_for_cloudflare_or_the_feed(self, client, owned, bought, feed_on):
+        self.lan_pick(client, owned)  # the cookie rides along on every request below
+        assert items_of(client, owned, GRANDMA)[0]["purchased_by"] == "Grandma"
+        assert tab(client, owned, ADMIN)["is_me"] is False and tab(client, owned, ALEX)["is_me"] is True
+        assert "Grandma" in feed(client, "get", "/api/feed").get_data(as_text=True)
 
 # ------------------------------------------------------------------ companion feed
 class TestFeed:

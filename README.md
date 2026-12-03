@@ -37,12 +37,13 @@ tests/                       pytest suite
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt     # runtime packages plus pytest; the container only needs requirements.txt
-SEED_PEOPLE="Alex,Sam" python3 app.py          # http://localhost:8766
+LAN_ROLE=editor SEED_PEOPLE="Alex,Sam" python3 app.py   # http://localhost:8766
 python3 -m pytest -q
 ```
 
-Requests from localhost/LAN without Cloudflare headers get the `LAN_ROLE` (default `editor`),
-so local development needs no login. Data goes to `./data/` (git-ignored).
+Requests from localhost/LAN without Cloudflare headers get the `LAN_ROLE` (default `none`, which
+refuses them; `editor` as above means local development needs no login). Data goes to `./data/`
+(git-ignored).
 
 ## Deploy / upgrade on the container
 
@@ -72,7 +73,7 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
 | `ADMIN_EMAILS` | Comma list of emails that can always edit |
 | `CF_TEAM_DOMAIN` | Zero Trust team domain, e.g. `xxx.cloudflareaccess.com` (Settings → Team name and domain) |
 | `CF_AUD` | Access application's AUD tag (Access controls → Applications → app → Configure → Additional settings) |
-| `LAN_ROLE` | Role for direct LAN requests: `editor`, `shopper` or `none` |
+| `LAN_ROLE` | Role for direct LAN requests: `editor`, `shopper` or `none` (default `none`: LAN requests are refused). Installs from before this default keep the value in their existing file |
 | `LAN_NAME` | Name shown for LAN users (default `Home`) |
 | `ALLOWED_HOSTS` | Comma list of hostnames LAN requests may use (case-insensitive, port ignored). IP addresses and `localhost` always work; any other `Host` gets 403, which blocks DNS rebinding. If you open the app by a LAN name, list it here. Cloudflare requests are not affected |
 | `SEED_PEOPLE` | Tabs created on the very first start |
@@ -96,6 +97,11 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
    ideas don't exist for them. Nobody can move items off their own tab (one answer for every item, so it
    can't tell bought from open); items moved onto it are stripped like the rest. Archiving purchased
    items is the reveal: History shows the owner who gave what. Secret ideas need a Cloudflare sign-in; LAN visitors can't see or add them.
+   LAN visitors (when `LAN_ROLE` lets them in) have no sign-in, so on their first visit the app asks
+   which tab is theirs, or "just looking", and remembers the answer in a cookie (`wl_lan_tab`); the
+   picked tab then gets exactly the owner treatment above. It is not authentication: anyone can pick any
+   tab or change the answer from the header, so it only spares an honest visitor their own surprises.
+   Cloudflare requests never read that cookie. To keep LAN access closed, leave `LAN_ROLE=none`.
 5. Mutating requests need the `X-Wishlist: 1` header plus a JSON (or photo multipart) body and a same-origin
    `Origin`, which blocks cross-site request forgery.
 6. **Companion feed** (`/api/feed`, off unless `FEED_TOKEN` is set) lets one trusted service on the LAN,

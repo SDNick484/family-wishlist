@@ -284,3 +284,14 @@ body.reordering, body.reordering * { cursor: grabbing !important; user-select: n
 }
 .item.drop-before { box-shadow: 0 -4px 0 -1px var(--accent), var(--shadow); }
 .item.drop-after { box-shadow: 0 4px 0 -1px var(--accent), var(--shadow); }
+
+/* ---------- LAN visitors: which list is yours? ---------- */
+button.chip.lan-who { cursor: pointer; font: inherit; font-size: .8rem; max-width: 34vw; }
+button.chip.lan-who:hover { color: var(--ink); border-color: var(--muted); }
+.lan-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.lan-pick {
+  width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+  padding: 10px 14px; font-weight: 600;
+}
+.lan-pick .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dot); flex: none; }
+.lan-pick[aria-pressed="true"] { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -1px; }

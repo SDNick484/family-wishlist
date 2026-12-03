@@ -51,9 +51,10 @@ ADMIN_EMAILS="${ADMIN_EMAILS:-@@ADMIN_EMAILS@@}"
 CF_TEAM_DOMAIN="${CF_TEAM_DOMAIN:-}"
 CF_AUD="${CF_AUD:-}"
 
-# Requests straight from your LAN (http://<ct-ip>:port, no Cloudflare):
-# editor | shopper | none
-LAN_ROLE="${LAN_ROLE:-editor}"
+# Requests straight from your LAN (http://<ct-ip>:port, no Cloudflare): editor | shopper | none.
+# none (the default) refuses them. LAN visitors have no sign-in, so the app asks each browser which
+# tab is theirs and hides that tab's gift state; nothing stops someone from picking another tab.
+LAN_ROLE="${LAN_ROLE:-none}"
 # Name shown for LAN users (who added an item, default "who got it").
 LAN_NAME="${LAN_NAME:-Home}"
 # Hostnames LAN browsers may use to reach the app, comma separated (port ignored). IP addresses

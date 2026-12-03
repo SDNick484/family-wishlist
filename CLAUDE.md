@@ -19,7 +19,7 @@ Self-hosted wish list tracker: one tab per person, items with links/stores/price
 python3 -m pytest -q                 # everything, including the Node tests if Node 20+ is installed
 python3 -m pytest -q tests/test_lists.py -k Spoiler
 node --test tests/frontend.test.mjs  # frontend only
-SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, LAN requests are editors
+LAN_ROLE=editor SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, LAN requests are editors
 ```
 
 ## Rules that must keep holding
@@ -35,7 +35,9 @@ SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, LAN requests are
   gave them. Any new field or endpoint that reveals gift state needs the same treatment and a test
   in `TestSpoilersMore`.
 - **Identity.** Email comes only from a verified Cloudflare Access JWT. Requests with any Cloudflare
-  header or token never fall back to the LAN role. LAN users have no email, so they are never owners.
+  header or token never fall back to the LAN role. `LAN_ROLE` defaults to `none`. LAN users have no
+  email; the tab a LAN visitor picks (`wl_lan_tab` cookie, `lan_tab_choice()`) is the only tab
+  `is_owner` treats as theirs. It is not authentication, and Cloudflare requests never read it.
   A LAN request gets its role only if its `Host` is an IP literal, `localhost`, or in `ALLOWED_HOSTS`
   (`lan_host_ok()`, against DNS rebinding); otherwise 403 `Unknown host.`.
 - **Roles.** `editor` (in `ADMIN_EMAILS` or a member marked editor) can change things; everyone else

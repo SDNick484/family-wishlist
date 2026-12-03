@@ -1,4 +1,7 @@
 """Identity, roles, CSRF and response-shape edge cases not covered in test_app.py."""
+import os
+import subprocess
+import sys
 import time
 
 import jwt
@@ -63,7 +66,8 @@ class TestTokens:
 class TestLan:
     def test_loopback_counts_as_lan(self, client):
         r = client.c.get("/api/me", environ_base={"REMOTE_ADDR": "127.0.0.1"})
-        assert r.json == {"email": None, "name": "Home", "role": "editor", "source": "lan", "admin": False}
+        assert r.json == {"email": None, "name": "Home", "role": "editor", "source": "lan", "admin": False,
+                          "lan_tab": None, "lan_tab_chosen": False}
 
     def test_lan_role_shopper_cannot_edit(self, client, people, monkeypatch):
         monkeypatch.setattr(wishlist, "LAN_ROLE", "shopper")
@@ -177,6 +181,113 @@ class TestLanHost:
                                           ("", ""), (None, "")])
     def test_bare_host(self, raw, name):
         assert wishlist._bare_host(raw) == name
+
+
+class TestLanTab:
+    """A LAN visitor has no identity, so they say which tab is theirs (a cookie set by POST /api/lan-tab).
+    It is not authentication; it only decides which tab is_owner() treats as theirs. The spoiler side of it
+    is tested in test_lists.TestSpoilersMore."""
+
+    def pick(self, client, body, headers=None):
+        return client.lan("post", "/api/lan-tab", json=body,
+                          headers={"X-Wishlist": "1"} if headers is None else headers)
+
+    def me(self, client):
+        return client.lan("get", "/api/me").json
+
+    def test_nothing_chosen_until_asked(self, client):
+        me = self.me(client)
+        assert (me["lan_tab"], me["lan_tab_chosen"]) == (None, False)
+
+    def test_pick_a_tab_sets_a_strict_http_only_cookie(self, client, people):
+        r = self.pick(client, {"person_id": people["Sam"]})
+        assert r.status_code == 200
+        assert (r.json["source"], r.json["lan_tab"], r.json["lan_tab_chosen"]) == ("lan", people["Sam"], True)
+        header = r.headers["Set-Cookie"]
+        assert header.startswith(f"wl_lan_tab={people['Sam']};")
+        for attr in ("HttpOnly", "SameSite=Strict", "Path=/", f"Max-Age={400 * 24 * 3600}"):
+            assert attr in header, attr
+        assert "Secure" not in header  # the LAN is plain http
+        assert (self.me(client)["lan_tab"], self.me(client)["lan_tab_chosen"]) == (people["Sam"], True)
+
+    def test_just_looking_and_changing_your_mind(self, client, people):
+        assert self.pick(client, {"person_id": None}).json["lan_tab"] is None
+        assert client.c.get_cookie("wl_lan_tab").value == "none"
+        assert (self.me(client)["lan_tab"], self.me(client)["lan_tab_chosen"]) == (None, True)
+        self.pick(client, {"person_id": people["Alex"]})
+        assert self.me(client)["lan_tab"] == people["Alex"]
+        self.pick(client, {"person_id": people["Jordan"]})
+        assert self.me(client)["lan_tab"] == people["Jordan"]
+        self.pick(client, {})  # no person_id is "just looking" too
+        assert (self.me(client)["lan_tab"], self.me(client)["lan_tab_chosen"]) == (None, True)
+
+    def test_shoppers_pick_too(self, client, people, monkeypatch):
+        monkeypatch.setattr(wishlist, "LAN_ROLE", "shopper")
+        assert self.pick(client, {"person_id": people["Sam"]}).json["lan_tab"] == people["Sam"]
+
+    @pytest.mark.parametrize("pid", ["1", True, 1.0, 0, -1, 2 ** 63, [1], {"id": 1}])
+    def test_bad_ids_are_refused_and_leave_the_choice_alone(self, client, people, pid):
+        self.pick(client, {"person_id": people["Sam"]})
+        r = self.pick(client, {"person_id": pid})
+        assert r.status_code == 400 and "Set-Cookie" not in r.headers
+        assert self.me(client)["lan_tab"] == people["Sam"]
+
+    def test_unknown_tab_is_404(self, client, people):
+        r = self.pick(client, {"person_id": 99999})
+        assert (r.status_code, r.json) == (404, {"error": "No such list."}) and "Set-Cookie" not in r.headers
+        assert self.pick(client, {"person_id": 2 ** 63 - 1}).status_code == 404
+
+    def test_needs_the_csrf_header_json_and_same_origin(self, client, people):
+        body = {"person_id": people["Sam"]}
+        assert self.pick(client, body, headers={}).status_code == 400
+        r = client.lan("post", "/api/lan-tab", data="person_id=1", headers={"X-Wishlist": "1"},
+                       content_type="application/x-www-form-urlencoded")
+        assert r.status_code == 400
+        assert self.pick(client, body, headers={"X-Wishlist": "1", "Origin": "http://evil.example"}).status_code == 403
+        assert client.lan("get", "/api/lan-tab").status_code == 405
+        assert self.me(client)["lan_tab_chosen"] is False
+
+    def test_a_deleted_tab_is_no_choice(self, client, people):
+        self.pick(client, {"person_id": people["Sam"]})
+        client.delete(f"/api/people/{people['Sam']}", ADMIN)
+        assert (self.me(client)["lan_tab"], self.me(client)["lan_tab_chosen"]) == (None, False)
+
+    @pytest.mark.parametrize("value", ["", "abc", "01", "1.0", "1e3", "+1", " 1", "0", "-1", "\u0661",
+                                       "99999999999999999999", "None", "NONE"])
+    def test_malformed_cookies_are_no_choice(self, client, people, value):
+        client.c.set_cookie("wl_lan_tab", value)
+        me = client.lan("get", "/api/me")
+        assert me.status_code == 200 and (me.json["lan_tab"], me.json["lan_tab_chosen"]) == (None, False)
+
+    def test_cloudflare_requests_never_read_or_set_it(self, client, people):
+        self.pick(client, {"person_id": people["Alex"]})  # the cookie is now in this client's jar
+        me = client.get("/api/me", ADMIN).json
+        assert "lan_tab" not in me and "lan_tab_chosen" not in me
+        r = client.post("/api/lan-tab", ADMIN, json={"person_id": people["Sam"]})
+        assert r.status_code == 403 and "Set-Cookie" not in r.headers
+        assert client.c.get_cookie("wl_lan_tab").value == str(people["Alex"])
+        # a request that only carries a Cloudflare header never reaches the LAN role at all
+        r = client.c.get("/api/me", headers={"Cf-Ray": "x"}, environ_base={"REMOTE_ADDR": LAN_IP})
+        assert r.status_code == 403
+
+    def test_a_refused_lan_role_cannot_pick(self, client, people, monkeypatch):
+        monkeypatch.setattr(wishlist, "LAN_ROLE", "none")
+        assert self.pick(client, {"person_id": people["Sam"]}).status_code == 403
+
+
+class TestLanDefault:
+    def test_lan_role_defaults_to_none(self, tmp_path):
+        env = {k: v for k, v in os.environ.items() if k != "LAN_ROLE"}
+        env["DATA_DIR"] = str(tmp_path)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.run([sys.executable, "-c", "import app; print(app.LAN_ROLE)"], cwd=root, env=env,
+                             capture_output=True, text=True, check=True).stdout
+        assert out.strip() == "none"
+
+    def test_installer_writes_none_for_new_installs(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "deploy", "setup-wishlist.sh.in")) as f:
+            assert 'LAN_ROLE="${LAN_ROLE:-none}"' in f.read()
 
 
 # ------------------------------------------------------------------ roles

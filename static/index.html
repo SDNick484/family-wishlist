@@ -18,6 +18,7 @@
   </div>
   <div class="who">
     <span id="me" class="chip"></span>
+    <button id="lanWhoBtn" class="chip lan-who" type="button" hidden title="Which list is yours?"></button>
     <button id="settingsBtn" class="icon-btn" hidden aria-label="Settings" title="Settings">
       <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.3.1-1.2-.1-1.2 2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.6 3h-4l-.4 2.6c-.7.3-1.4.7-2 1.2l-2.4-1-2 3.4 2 1.6-.1 1.2.1 1.2-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h4l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6Z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
     </button>
@@ -172,6 +173,17 @@
     <p class="form-error" id="setErr"></p>
     <div class="actions"><button type="button" class="primary" data-close>Done</button></div>
   </div>
+</dialog>
+
+<!-- LAN visitors: which tab is yours? -->
+<dialog id="lanDlg">
+  <form id="lanForm" method="dialog">
+    <h2>Which list is yours?</h2>
+    <p class="muted small">Pick your own name and this device won't show what's been bought or reserved for you. It isn't a sign-in: you can change it from the top of the page at any time.</p>
+    <ul id="lanList" class="lan-list"></ul>
+    <p class="form-error" id="lanErr"></p>
+    <div class="actions" id="lanActions"><button type="button" class="ghost" data-close>Cancel</button></div>
+  </form>
 </dialog>
 
 <!-- Full-size photo -->
