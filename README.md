@@ -23,6 +23,7 @@ static/                      index.html, app.js, style.css, icon.svg, manifest.j
 deploy/setup-wishlist.sh.in  installer template (Alpine + OpenRC)
 deploy/deploy.env.example    household defaults for the installer -> copy to deploy/deploy.env
 tools/build_installer.py     builds dist/setup-wishlist.sh (app embedded as a base64 tarball)
+requirements.txt             runtime packages (requirements-dev.txt adds pytest)
 tests/                       pytest suite
 .github/                     CI (pytest on pip packages and on Alpine's py3-* packages) and Dependabot
 ```
@@ -31,7 +32,7 @@ tests/                       pytest suite
 
 ```sh
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt     # runtime packages plus pytest; the container only needs requirements.txt
 SEED_PEOPLE="Alex,Sam" python3 app.py          # http://localhost:8766
 python3 -m pytest -q
 ```
