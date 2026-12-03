@@ -57,6 +57,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE, "data"))
 DB_PATH = os.path.join(DATA_DIR, "wishlist.db")
 PHOTO_DIR = os.path.join(DATA_DIR, "photos")
 PHOTO_MAX = 1600   # longest side of the stored photo, px
+PHOTO_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")  # decoders an upload may reach (browsers send JPEG)
 THUMB_MAX = 400    # longest side of the list thumbnail, px
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "").strip().rstrip("/").removeprefix("https://")
@@ -891,7 +892,7 @@ def upload_photo(iid):
     if not f:
         abort(400, "No photo received.")
     try:
-        img = Image.open(f.stream)
+        img = Image.open(f.stream, formats=PHOTO_FORMATS)
         img.load()
         img = _flatten(img)
     except Exception:  # noqa: BLE001 — anything Pillow can't decode is "not an image"
