@@ -23,7 +23,7 @@ import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(ROOT, "deploy", "setup-wishlist.sh.in")
-APP_FILES = ["app.py", "static"]
+APP_FILES = ["app.py", "backup.py", "static"]
 KEYS = ("ADMIN_EMAILS", "SEED_PEOPLE", "PERSON_COLORS", "FEED_TOKEN", "FEED_PEOPLE")
 
 

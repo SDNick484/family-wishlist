@@ -70,6 +70,11 @@ SEED_PEOPLE="${SEED_PEOPLE:-@@SEED_PEOPLE@@}"
 FEED_TOKEN="${FEED_TOKEN:-@@FEED_TOKEN@@}"
 # Tab names the feed may read and reserve on, comma separated. Empty = none.
 FEED_PEOPLE="${FEED_PEOPLE:-@@FEED_PEOPLE@@}"
+
+# Daily backup of the database and photos (/etc/periodic/daily/wishlist-backup).
+# Where the .tar.gz archives go, and how many of the newest ones to keep.
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/wishlist}"
+BACKUP_KEEP="${BACKUP_KEEP:-14}"
 EOF
   chmod 640 "$CONF"
 else
@@ -121,6 +126,31 @@ rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond status >/dev/null 2>&1 || rc-service crond start >/dev/null 2>&1 \
   || echo "warning: crond did not start; /var/log/wishlist.log will not rotate until it runs"
 # ---- END log rotation ----
+
+# ---- BEGIN daily backup (installer-owned, rewritten on every run) ----
+echo "==> Daily backup"
+# The wrapper reads /etc/conf.d/wishlist itself, so existing installs (whose conf has no BACKUP_*
+# lines) get the defaults. Alpine runs /etc/periodic/daily from crond, enabled in the block above.
+mkdir -p /etc/periodic/daily
+cat > /etc/periodic/daily/wishlist-backup <<'BACKUP_EOF'
+#!/bin/sh
+# Installed by setup-wishlist.sh: daily backup of the database and photos.
+set -eu
+umask 077
+set -a
+. /etc/conf.d/wishlist
+set +a
+: "${DATA_DIR:=/var/lib/wishlist}"
+: "${BACKUP_DIR:=/var/backups/wishlist}"
+: "${BACKUP_KEEP:=14}"
+export DATA_DIR BACKUP_DIR BACKUP_KEEP
+exec python3 /opt/wishlist/backup.py
+BACKUP_EOF
+chmod 755 /etc/periodic/daily/wishlist-backup
+# Create the backup folder root-owned and private; leave an existing one alone.
+BACKUP_DIR_NOW=$(BACKUP_DIR=; . "$CONF"; echo "${BACKUP_DIR:-/var/backups/wishlist}")
+[ -d "$BACKUP_DIR_NOW" ] || install -d -m 0700 -o root -g root "$BACKUP_DIR_NOW"
+# ---- END daily backup ----
 
 rc-update add wishlist default >/dev/null 2>&1 || true
 rc-service wishlist restart >/dev/null 2>&1 || rc-service wishlist start
