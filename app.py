@@ -16,6 +16,7 @@ Environment:
 Photos are stored re-encoded as JPEG under DATA_DIR/photos (needs Pillow).
 """
 import base64
+import csv
 import hmac
 import http.client
 import io
@@ -1210,6 +1211,59 @@ def preview_link():
     found = parse_preview(html, final)
     return jsonify(title=found["title"], price=found["price"],
                    image=preview_image(found["image_url"]) if found["image_url"] else None)
+
+
+# ---------------------------------------------------------------- export (editors)
+EXPORT_COLUMNS = ("list", "name", "kind", "url", "store", "price", "priority", "occasion", "notes",
+                  "added_by", "added_on", "status", "reserved_by", "purchased_by", "purchased_on",
+                  "secret_idea")
+
+
+def csv_cell(value):
+    """One CSV cell. Text a spreadsheet would run as a formula gets a leading apostrophe."""
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    value = str(value)
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+def iso_date(epoch):
+    """Epoch seconds as an ISO date in UTC, or blank."""
+    return time.strftime("%Y-%m-%d", time.gmtime(epoch)) if epoch else ""
+
+
+@app.get("/api/export.csv")
+@editor_required
+def export_csv():
+    """Every list as one CSV file. Rows come from tab_items and item_json, so hidden items are absent
+    and the requester's own tab carries no purchase or reservation state, as on screen."""
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(EXPORT_COLUMNS)
+    for person in db().execute("SELECT * FROM people ORDER BY position, id").fetchall():
+        owner = is_owner(person)
+        for archived in (False, True):
+            for row in tab_items(person, archived=archived):
+                d = item_json(row, owner)
+                if archived:
+                    status = "given"
+                elif d["purchased"]:
+                    status = "purchased"
+                elif d["reserved_by"] is not None:
+                    status = "reserved"
+                else:
+                    status = "wanted"
+                w.writerow([csv_cell(v) for v in (
+                    person["name"], d["name"], d["kind"], d["url"], d["store"], d["price"], d["priority"],
+                    d["occasion"], d["notes"], d["created_by"], iso_date(d["created_at"]), status,
+                    d["reserved_by"], d["purchased_by"], iso_date(d["purchased_at"]),
+                    "yes" if d["secret"] else "")])
+    resp = app.response_class(out.getvalue(), mimetype="text/csv")
+    resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+    resp.headers["Content-Disposition"] = f'attachment; filename="wishlists-{iso_date(time.time())}.csv"'
+    return resp
 
 
 # ---------------------------------------------------------------- settings (editors)

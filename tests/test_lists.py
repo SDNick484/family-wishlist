@@ -1,4 +1,5 @@
 """Items, purchases, spoiler protection, tabs and photos: edge cases not covered in test_app.py."""
+import csv
 import io
 import sqlite3
 
@@ -882,6 +883,37 @@ class TestSpoilersMore:
         # the reason all of the above matters
         body = feed(client, "get", "/api/feed").get_data(as_text=True)
         assert "Grandma" in body and GRANDMA in body
+
+    # CSV export
+    def test_export_gives_an_owning_editor_no_state_for_their_own_tab(self, client, owned, bought):
+        reserved = add(client, owned, name="Held").json["id"]
+        reserve(client, reserved, by="Grandma")
+        text = client.get("/api/export.csv", ALEX).get_data(as_text=True)
+        rows = list(csv.DictReader(io.StringIO(text)))
+        assert {r["name"]: r["status"] for r in rows} == {"Bought": "wanted", "Held": "wanted", "Open": "wanted"}
+        assert all(r["reserved_by"] == r["purchased_by"] == r["purchased_on"] == r["secret_idea"] == "" for r in rows)
+        assert "Grandma" not in text
+
+    def test_export_hides_removed_and_secret_items_from_the_owner(self, client, owned):
+        kept = add(client, owned, name="Kite").json["id"]
+        client.post(f"/api/items/{kept}/purchase", GRANDMA, json={"by": "Grandma"})
+        client.delete(f"/api/items/{kept}", ALEX)
+        idea(client, owned, name="Drone")
+        names = lambda email: [r["name"] for r in csv.DictReader(
+            io.StringIO(client.get("/api/export.csv", email).get_data(as_text=True)))]
+        assert names(ALEX) == []
+        assert names(ADMIN) == ["Kite", "Drone"]
+
+    def test_export_shows_the_owner_only_archived_gifts_as_given(self, client, owned, bought):
+        client.post(f"/api/items/{bought}/archive", ADMIN)
+        rows = {r["name"]: r for r in csv.DictReader(io.StringIO(client.get("/api/export.csv", ALEX).get_data(as_text=True)))}
+        assert (rows["Open"]["status"], rows["Bought"]["status"], rows["Bought"]["purchased_by"]) == ("wanted", "given", "Grandma")
+
+    def test_export_gives_a_lan_editor_no_secret_ideas(self, client, owned):
+        idea(client, owned, name="Drone")
+        add(client, owned, name="Kite")
+        body = client.lan("get", "/api/export.csv").get_data(as_text=True)
+        assert "Kite" in body and "Drone" not in body
 
 # ------------------------------------------------------------------ companion feed
 class TestFeed:
