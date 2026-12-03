@@ -210,7 +210,14 @@ dialog form.inline-form { display: flex; gap: 8px; flex-wrap: wrap; padding: 0; 
   position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: .9rem;
   max-width: calc(100vw - 32px); z-index: 10;
+  display: flex; align-items: center; gap: 14px;
 }
+.toast-action {
+  flex: none; background: transparent; color: inherit; font: inherit; font-weight: 700;
+  border: 1px solid currentColor; border-radius: 8px; padding: 4px 10px; cursor: pointer;
+}
+.toast-action:hover { opacity: .8; }
+.toast-action:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 @media (max-width: 480px) {
   .controls { width: 100%; justify-content: space-between; }

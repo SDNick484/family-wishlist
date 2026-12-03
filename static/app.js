@@ -63,13 +63,96 @@ function api(path, opts = {}) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
+  // keepalive lets a request outlive the page, for what must still be sent when the tab is hidden or closed.
+  if (opts.keepalive) init.keepalive = true;
   return send(path, init);
 }
 
-function toast(msg) {
+// A plain toast shows a message briefly. With an action ({ label, run, key }) it also shows a
+// button, and stays up as long as an undo window lasts.
+const UNDO_MS = 5000;
+function hideToast() {
   const t = $("#toast");
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2600);
+  clearTimeout(toast._t); toast.key = null;
+  t.hidden = true;
+}
+function toast(msg, action) {
+  const t = $("#toast"), btn = $("#toastAction");
+  $("#toastMsg").textContent = msg;
+  toast.key = action ? action.key : null;
+  btn.hidden = !action;
+  btn.onclick = null;
+  if (action) {
+    btn.textContent = action.label;
+    btn.onclick = () => { hideToast(); action.run(); };
+  }
+  t.hidden = false;
+  if (action) btn.focus(); // the item's own buttons are gone, so keyboard users land on Undo
+  clearTimeout(toast._t); toast._t = setTimeout(hideToast, action ? UNDO_MS : 2600);
+}
+
+// Deleting waits UNDO_MS before it is sent, so Undo can cancel it. Timers and sending are injected
+// so the timing logic can be tested. A pending or in-flight item stays hidden from every render.
+function createPendingDeletes({ send, onSent, onSettled, delay = UNDO_MS,
+                                setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = h => clearTimeout(h) }) {
+  const waiting = new Map(); // id -> { item, timer }: still undoable
+  const sending = new Set(); // ids whose DELETE is on its way
+  function commit(id, keepalive) {
+    const w = waiting.get(id);
+    if (!w) return Promise.resolve();
+    clearTimer(w.timer);
+    waiting.delete(id);
+    sending.add(id);
+    if (onSent) onSent(id);
+    let p;
+    try { p = Promise.resolve(send(w.item, keepalive)); } catch (err) { p = Promise.reject(err); }
+    return p.then(() => null, err => err).then(err => { sending.delete(id); if (onSettled) return onSettled(w.item, err); });
+  }
+  return {
+    // One toast, one undo: a new delete sends the one before it right away.
+    start(item) {
+      this.flush();
+      waiting.set(item.id, { item, timer: setTimer(() => commit(item.id, false), delay) });
+    },
+    // Returns the item that was put back, or null when it was already sent.
+    undo(id) {
+      const w = waiting.get(id);
+      if (!w) return null;
+      clearTimer(w.timer);
+      waiting.delete(id);
+      return w.item;
+    },
+    flush(keepalive = false) { return Promise.all([...waiting.keys()].map(id => commit(id, keepalive))); },
+    hide: items => items.filter(i => !waiting.has(i.id) && !sending.has(i.id)),
+    pending: () => waiting.size,
+  };
+}
+
+const pendingDeletes = createPendingDeletes({
+  send: (item, keepalive) => api(`/api/items/${item.id}`, { method: "DELETE", body: {}, keepalive }),
+  onSent: id => { if (toast.key === id) hideToast(); }, // too late to undo
+  onSettled: async (item, err) => {
+    if (err) toast(err.message);
+    await refresh().catch(() => {}); // an item that failed to delete reappears
+  },
+});
+
+function deleteWithUndo(item) {
+  pendingDeletes.start(item);
+  state.items = state.items.filter(i => i.id !== item.id);
+  renderItems();
+  toast(`Deleted \u201c${item.name}\u201d`, { label: "Undo", key: item.id, run: () => undoDelete(item.id) });
+}
+
+function undoDelete(id) {
+  const item = pendingDeletes.undo(id);
+  if (!item) return;
+  // On another tab, or the other of List and History, the next load brings it back.
+  if (state.person && state.person.id === item.person_id && !!item.archived_at === (state.view === "history")
+      && !state.items.some(i => i.id === id)) {
+    state.items = [...state.items, item];
+    renderItems();
+  }
 }
 
 const isEditor = () => state.me && state.me.role === "editor";
@@ -134,7 +217,7 @@ async function selectPerson(id) {
   const data = await api(`/api/people/${id}/${view === "history" ? "history" : "items"}`);
   if (state.current !== id || state.view !== view) return; // the user moved on while this loaded
   state.person = data.person;
-  state.items = data.items;
+  state.items = pendingDeletes.hide(data.items);
   renderItems();
 }
 
@@ -611,10 +694,8 @@ async function onListClick(e) {
         toast(b.dataset.act === "archive" ? "Moved to History" : "Back on the list");
         break;
       case "del":
-        if (!confirm(`Delete "${item.name}"?`)) return;
-        await api(`/api/items/${item.id}`, { method: "DELETE", body: {} });
-        toast("Deleted");
-        break;
+        deleteWithUndo(item);
+        return;
       case "up": case "down":
         await api(`/api/items/${item.id}/move`, { method: "POST", body: { dir: b.dataset.act } });
         break;
@@ -776,6 +857,11 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) { $("#setErr").textContent = err.message; }
   });
   document.querySelectorAll("dialog [data-close]").forEach(b => b.addEventListener("click", () => b.closest("dialog").close()));
+  // Nothing may be lost when the page goes away: send pending deletes now, and let them outlive it.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") pendingDeletes.flush(true);
+  });
+  addEventListener("pagehide", () => { pendingDeletes.flush(true); });
   document.addEventListener("visibilitychange", () => {
     if (shouldRefresh({ visible: document.visibilityState === "visible", dialogOpen: !!$("dialog[open]"),
                         busy: state.refreshing, loadedAt: state.loadedAt, now: Date.now() })) backgroundRefresh();
