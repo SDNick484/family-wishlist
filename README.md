@@ -70,6 +70,7 @@ and makes sure `crond` is enabled and running, since Alpine runs logrotate from 
 | `CF_AUD` | Access application's AUD tag (Access controls → Applications → app → Configure → Additional settings) |
 | `LAN_ROLE` | Role for direct LAN requests: `editor`, `shopper` or `none` |
 | `LAN_NAME` | Name shown for LAN users (default `Home`) |
+| `ALLOWED_HOSTS` | Comma list of hostnames LAN requests may use (case-insensitive, port ignored). IP addresses and `localhost` always work; any other `Host` gets 403, which blocks DNS rebinding. If you open the app by a LAN name, list it here. Cloudflare requests are not affected |
 | `SEED_PEOPLE` | Tabs created on the very first start |
 | `PERSON_COLORS` | Default tab colors, `Name=#hex,Other|Alias=#hex`; only fills tabs without a color |
 | `FEED_TOKEN` | Bearer token for the companion feed (`/api/feed`); empty turns the feed off (every feed route is a 404) |

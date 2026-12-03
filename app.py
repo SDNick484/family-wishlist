@@ -10,6 +10,8 @@ Environment:
   CF_AUD          Application Audience (AUD) tag of the Access app
   LAN_ROLE        editor | shopper | none   (default editor)
   LAN_NAME        display name for LAN users (default "Home")
+  ALLOWED_HOSTS   comma list of hostnames LAN requests may use; IP literals and
+                  localhost always work, any other Host gets 403 (DNS rebinding)
   FEED_TOKEN      bearer token for the companion feed (/api/feed); unset = no feed
   FEED_PEOPLE     comma list of tab names the feed exposes; empty = none
 
@@ -65,6 +67,9 @@ CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "").strip().rstrip("/").remove
 CF_AUD = os.environ.get("CF_AUD", "").strip()
 LAN_ROLE = os.environ.get("LAN_ROLE", "editor").strip().lower()
 LAN_NAME = os.environ.get("LAN_NAME", "Home").strip() or "Home"
+# Names a LAN browser may use to reach us (case-insensitive, port ignored); see lan_host_ok().
+ALLOWED_HOSTS = {h.strip().lower().partition(":")[0].rstrip(".")
+                 for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
 FEED_TOKEN = os.environ.get("FEED_TOKEN", "").strip()
 FEED_PEOPLE = {n.strip().lower() for n in os.environ.get("FEED_PEOPLE", "").split(",") if n.strip()}
 
@@ -189,6 +194,32 @@ def _is_private(addr):
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
+def _bare_host(host):
+    """The host name from a Host header, lowercased, without port, brackets or trailing dot."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):  # [IPv6]:port
+        name, sep, rest = host[1:].partition("]")
+        return name if sep and (not rest or rest.startswith(":")) else ""
+    if host.count(":") == 1:
+        host = host.partition(":")[0]
+    return host.rstrip(".")
+
+
+def lan_host_ok():
+    """Whether a LAN request's Host is one we answer to: an IP literal, localhost, or a name in
+    ALLOWED_HOSTS. A DNS-rebinding page reaches us under its own name, so it fails this check."""
+    name = _bare_host(request.headers.get("Host"))
+    if not name:
+        return False
+    if name == "localhost" or name in ALLOWED_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
 def _verify_cf_token(token):
     client = jwk_client()
     if not (client and CF_AUD and jwt):
@@ -221,6 +252,8 @@ def resolve_user():
         return {"email": email, "name": name, "role": role, "source": "cloudflare"}
 
     if _is_private(request.remote_addr or "") and LAN_ROLE in ("editor", "shopper"):
+        if not lan_host_ok():
+            abort(403, "Unknown host.")
         return {"email": None, "name": LAN_NAME, "role": LAN_ROLE, "source": "lan"}
 
     abort(403, "Access denied.")

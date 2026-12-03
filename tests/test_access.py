@@ -99,6 +99,86 @@ class TestLan:
         assert wishlist._is_private(addr) is True
 
 
+class TestLanHost:
+    """DNS rebinding: a page on another site that points its own name at us reaches us from the
+    LAN with its own Host. LAN requests must name us by IP, localhost, or an ALLOWED_HOSTS name."""
+
+    def me(self, client, host, ip=LAN_IP):
+        return client.c.get("/api/me", headers={"Host": host}, environ_base={"REMOTE_ADDR": ip})
+
+    def test_unknown_host_is_refused_on_reads_and_writes(self, client, people):
+        r = self.me(client, "evil.example")
+        assert r.status_code == 403 and r.json == {"error": "Unknown host."}
+        page = client.c.get("/", headers={"Host": "evil.example"}, environ_base={"REMOTE_ADDR": LAN_IP})
+        assert page.status_code == 403 and b"Unknown host." in page.data
+        # what a rebinding page can send: the custom header and a matching Origin
+        r = client.c.post(f"/api/people/{people['Alex']}/items", json={"name": "x", "kind": "online"},
+                          headers={"Host": "evil.example", "X-Wishlist": "1", "Origin": "http://evil.example"},
+                          environ_base={"REMOTE_ADDR": LAN_IP})
+        assert r.status_code == 403 and r.json == {"error": "Unknown host."}
+        assert client.get(f"/api/people/{people['Alex']}/items", ADMIN).json["items"] == []
+
+    def test_refusal_says_nothing_about_roles(self, client, monkeypatch):
+        for role in ("editor", "shopper"):
+            monkeypatch.setattr(wishlist, "LAN_ROLE", role)
+            body = self.me(client, "evil.example:8766").get_data(as_text=True).lower()
+            assert "unknown host" in body
+            for word in ("editor", "shopper", "role", "lan", "home"):
+                assert word not in body
+
+    @pytest.mark.parametrize("host", ["192.0.2.50", "192.0.2.50:8766", "127.0.0.1", "[::1]", "[::1]:8766",
+                                      "localhost", "localhost:8766", "LOCALHOST", "[fe80::1%25eth0]:8766"])
+    def test_ip_literals_and_localhost_work(self, client, host):
+        r = self.me(client, host)
+        assert r.status_code == 200 and r.json["source"] == "lan"
+
+    @pytest.mark.parametrize("host", ["Wishlist.Example", "wishlist.example:8766", "WISHLIST.EXAMPLE.",
+                                      "other.example"])
+    def test_listed_names_work_in_any_case(self, client, monkeypatch, host):
+        monkeypatch.setattr(wishlist, "ALLOWED_HOSTS", {"wishlist.example", "other.example"})
+        assert self.me(client, host).status_code == 200
+
+    @pytest.mark.parametrize("host", ["evil.wishlist.example", "wishlist.example.evil.example", "localhost.evil.example",
+                                      "192.0.2.50.evil.example", "evil.example:192.0.2.50", "[::1].evil.example",
+                                      "[::1", ""])
+    def test_lookalikes_are_refused(self, client, monkeypatch, host):
+        monkeypatch.setattr(wishlist, "ALLOWED_HOSTS", {"wishlist.example"})
+        assert self.me(client, host).status_code == 403
+
+    def test_empty_setting_still_allows_ip_access(self, client, monkeypatch):
+        monkeypatch.setattr(wishlist, "ALLOWED_HOSTS", set())
+        assert self.me(client, "192.0.2.50:8766").status_code == 200
+        assert self.me(client, "wishlist.example").status_code == 403
+
+    @pytest.mark.parametrize("ip", [LAN_IP, PUBLIC_IP])
+    def test_cloudflare_requests_are_not_host_checked(self, client, people, ip):
+        h = {"Host": "evil.example", "Cf-Ray": "x", "Cf-Access-Jwt-Assertion": token(ADMIN)}
+        r = client.c.get("/api/me", headers=h, environ_base={"REMOTE_ADDR": ip})
+        assert r.status_code == 200 and r.json["email"] == ADMIN
+        r = client.c.post(f"/api/people/{people['Alex']}/items", json={"name": "x", "kind": "online"},
+                          headers={**h, "X-Wishlist": "1"}, environ_base={"REMOTE_ADDR": ip})
+        assert r.status_code == 201
+        # ...and without a verified token they never reach the LAN role, whatever the Host
+        r = client.c.get("/api/me", headers={"Host": "localhost", "Cf-Ray": "x"}, environ_base={"REMOTE_ADDR": ip})
+        assert r.status_code == 403
+
+    def test_feed_is_unchanged(self, client, monkeypatch):
+        monkeypatch.setattr(wishlist, "FEED_TOKEN", "feed-secret")
+        r = client.c.get("/api/feed", headers={"Host": "evil.example", "Authorization": "Bearer feed-secret"},
+                         environ_base={"REMOTE_ADDR": LAN_IP})
+        assert r.status_code == 200
+        # not the feed caller: the normal checks refuse the Host, exactly as for an unknown /api path
+        for path in ("/api/feed", "/api/no-such-route"):
+            r = client.c.get(path, headers={"Host": "evil.example"}, environ_base={"REMOTE_ADDR": LAN_IP})
+            assert (r.status_code, r.json) == (403, {"error": "Unknown host."})
+
+    @pytest.mark.parametrize("raw,name", [("Example.COM:8766", "example.com"), ("[::1]:80", "::1"), ("[::1]", "::1"),
+                                          ("192.0.2.1:8766", "192.0.2.1"), ("host.", "host"), ("[::1]x", ""),
+                                          ("", ""), (None, "")])
+    def test_bare_host(self, raw, name):
+        assert wishlist._bare_host(raw) == name
+
+
 # ------------------------------------------------------------------ roles
 class TestRoles:
     def member(self, client, email, role, name="Grandma"):
