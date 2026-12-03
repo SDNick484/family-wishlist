@@ -676,6 +676,8 @@ def move_item(iid):
     if item["archived_at"]:
         abort(400, "Archived items aren't on the list. Restore it first.")
     direction = json_body().get("dir")
+    if direction not in ("up", "down"):
+        abort(400, 'dir must be "up" or "down".')
     rows = db().execute("SELECT * FROM items WHERE person_id = ? AND archived_at IS NULL ORDER BY position, id",
                         (item["person_id"],)).fetchall()
     ids = [r["id"] for r in rows]
@@ -690,6 +692,35 @@ def move_item(iid):
         for pos, x in enumerate(ids):
             db().execute("UPDATE items SET position = ? WHERE id = ?", (pos, x))
         db().commit()
+    return jsonify(ok=True)
+
+
+@app.put("/api/people/<int:pid>/order")
+@editor_required
+def reorder_items(pid):
+    """Set the whole order of a tab at once (drag and drop). `ids` must be exactly the tab's
+    non-archived items this user can see. Anything else, including an id hidden from them, gets
+    the same 400 as an id that doesn't exist, so the answer reveals nothing. Hidden items keep
+    their slots; the visible ones fill the rest in the order given."""
+    person = get_person(pid)
+    ids = json_body().get("ids")
+    conn = db()
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")  # nothing may change between the check and the write
+    rows = conn.execute("SELECT * FROM items WHERE person_id = ? AND archived_at IS NULL ORDER BY position, id",
+                        (pid,)).fetchall()
+    owner = is_owner(person)
+    slots = [n for n, r in enumerate(rows) if can_see(r, owner)]
+    visible = {rows[n]["id"] for n in slots}
+    if (not isinstance(ids, list) or not all(type(x) is int for x in ids)
+            or len(ids) != len(slots) or set(ids) != visible):
+        abort(400, "The list changed. Refresh and try again.")
+    order = [r["id"] for r in rows]
+    for n, iid in zip(slots, ids):
+        order[n] = iid
+    for pos, iid in enumerate(order):
+        conn.execute("UPDATE items SET position = ? WHERE id = ?", (pos, iid))
+    conn.commit()
     return jsonify(ok=True)
 
 

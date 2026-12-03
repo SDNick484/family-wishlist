@@ -1050,6 +1050,50 @@ class TestSpoilersMore:
         assert not {"bought", "reserved", "remaining"} & set(mine)
         assert "Gran" not in client.get("/api/people", ALEX).get_data(as_text=True)
 
+    # drag to reorder (PUT /api/people/<pid>/order)
+    @pytest.fixture
+    def mixed(self, client, owned):
+        """Alex's tab, in order: A, a bought item Alex removed, B, a secret idea, C."""
+        ids = {"A": add(client, owned, name="A").json["id"]}
+        ids["Kite"] = add(client, owned, name="Kite").json["id"]
+        ids["B"] = add(client, owned, name="B").json["id"]
+        ids["Idea"] = idea(client, owned, name="Idea").json["id"]
+        ids["C"] = add(client, owned, name="C").json["id"]
+        client.post(f"/api/items/{ids['Kite']}/purchase", GRANDMA, json={"by": "Grandma"})
+        client.delete(f"/api/items/{ids['Kite']}", ALEX)
+        assert order(client, owned, ALEX) == ["A", "B", "C"]
+        return ids
+
+    def test_owner_reorders_around_items_they_cannot_see(self, client, owned, mixed):
+        r = client.put(f"/api/people/{owned}/order", ALEX, json={"ids": [mixed[n] for n in ("C", "A", "B")]})
+        assert (r.status_code, r.json) == (200, {"ok": True})
+        assert order(client, owned, ALEX) == ["C", "A", "B"]
+        # the removed item and the secret idea keep their slots
+        assert order(client, owned, GRANDMA) == ["C", "Kite", "A", "Idea", "B"]
+
+    def test_hidden_ids_in_an_order_answer_like_missing_ones(self, client, owned, mixed):
+        put = lambda ids: client.put(f"/api/people/{owned}/order", ALEX, json={"ids": ids})
+        visible = [mixed[n] for n in ("C", "A", "B")]
+        for hidden in (mixed["Kite"], mixed["Idea"]):
+            for ids in (visible + [hidden], [hidden] + visible[1:]):
+                a, b = put(ids), put([99999 if x == hidden else x for x in ids])
+                assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()), ids
+                assert a.status_code == 400
+        # the order everyone else sees would include them, and the owner gets the same 400 for it
+        everything = [mixed[n] for n in ("A", "Kite", "B", "Idea", "C")]
+        a, b = put(everything), put([99998 if x == mixed["Kite"] else 99999 if x == mixed["Idea"] else x
+                                     for x in everything])
+        assert (a.status_code, a.get_data()) == (b.status_code, b.get_data())
+        assert order(client, owned, GRANDMA) == ["A", "Kite", "B", "Idea", "C"]
+
+    def test_lan_editor_cannot_see_or_place_secret_ideas_in_an_order(self, client, owned, mixed):
+        h = {"X-Wishlist": "1"}
+        put = lambda ids: client.lan("put", f"/api/people/{owned}/order", json={"ids": ids}, headers=h)
+        lan = [mixed[n] for n in ("A", "Kite", "B", "C")]  # the removed item isn't hidden from a non-owner
+        a, b = put(lan + [mixed["Idea"]]), put(lan + [99999])
+        assert (a.status_code, a.get_data()) == (b.status_code, b.get_data()) and a.status_code == 400
+        assert put([mixed[n] for n in ("C", "B", "Kite", "A")]).status_code == 200
+        assert order(client, owned, GRANDMA) == ["C", "B", "Kite", "Idea", "A"]
 
 # ------------------------------------------------------------------ companion feed
 class TestFeed:
