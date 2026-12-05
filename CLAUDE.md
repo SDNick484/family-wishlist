@@ -9,9 +9,12 @@ Self-hosted wish list tracker: one tab per person, items with links/stores/price
   helpers, routes, photos, link preview, settings.
 - `static/` — `index.html`, `app.js`, `style.css`. Plain browser JS, no build step, no dependencies.
 - `deploy/setup-wishlist.sh.in` + `tools/build_installer.py` — single-file installer for Alpine/OpenRC.
+- `deploy/app.toml`, `deploy/build.sh`, `deploy/wishlist.initd`, `deploy/rehearse.sh`: continuous
+  deployment through ha-deploy's release mode. See "Deployment" below.
 - `tests/` — pytest suite; `frontend.test.mjs` holds the Node tests for `app.js`.
 - `.github/workflows/ci.yml` — pytest on pip packages (Python 3.12 and latest, with Node) and on
-  Alpine's `py3-*` packages. Dependabot keeps actions and pip pins current.
+  Alpine's `py3-*` packages, and the `release` job (`deploy/rehearse.sh`). Dependabot keeps actions
+  and pip pins current.
 
 ## Commands
 
@@ -66,9 +69,41 @@ LAN_ROLE=editor SEED_PEOPLE="Alex,Sam" python3 app.py  # http://localhost:8766, 
 
 - Schema changes: add the column to `SCHEMA` and to the upgrade loop in `init_db()` (existing
   databases are migrated in place on start-up), and extend `test_upgrade_from_first_release_schema`.
-- New runtime settings: read them in `app.py`, export them in the init script inside
+- New runtime settings: read them in `app.py`, export them in the init script
+  (`deploy/wishlist.initd`), add them to the settings file the installer writes in
   `deploy/setup-wishlist.sh.in`, and add them to the README table.
 - Runtime dependencies must exist as Alpine `py3-*` packages; prefer the standard library.
 - No personal data in the repo: use `example.com` emails, generic names (Alex, Sam, Jordan) and
   RFC 5737 addresses. Household values live in the git-ignored `deploy/deploy.env`.
 - Commit messages use `type: summary` (`fix:`, `test:`, `docs:`, `chore:`).
+
+## Deployment
+
+- `deploy/` holds what [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode needs to
+  deploy every green merge to `main` (its `docs/contract.md` is the format):
+  - `app.toml`: the manifest (service user, service, Alpine packages, data directory, build command,
+    init script, and the paths whose changes need no deploy).
+  - `build.sh`: the unprivileged build of one release. It copies `app.py`, `backup.py`, and `static`
+    into `$HADEPLOY_OUT`. There is no venv, and it must not write `COMMIT`.
+  - `wishlist.initd`: the OpenRC script, used by the installer and by the deployer. It runs from
+    `/opt/wishlist/current` when that exists and from `/opt/wishlist` otherwise.
+  - `rehearse.sh`: the CI `release` job. It runs a real install, adopt, deploy, and rollback in an
+    Alpine container, and tests the committed `HEAD`:
+    `docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh`
+- The manifest and the init script are public and tracked: no addresses, hostnames, names, or
+  secrets in them. Every household value reaches the service through `/etc/conf.d/wishlist`, which
+  the installer writes once and afterwards only adds missing settings to. Host-specific deploy
+  values belong in the deploy host's registry.
+- A new file or directory the app needs at run time must be added to `deploy/build.sh` and to
+  `APP_FILES` in `tools/build_installer.py`. A new Alpine package must be added to `apk_packages` in
+  `deploy/app.toml` and to the `apk add` in `deploy/setup-wishlist.sh.in`. `tests/test_release.py`
+  fails when either pair drifts.
+- `/healthz` must keep answering 200 with JSON that holds `commit` (the first line of `COMMIT`
+  beside `app.py`, read on every request), with no login: the deployer rolls back a release that
+  does not report its own commit.
+- The daily backup and the log rotation are root-run, so they stay in the installer and out of the
+  manifest. Anything that names a path under `/opt/wishlist` must use `/opt/wishlist/current` when
+  it exists, as the init script and `/etc/periodic/daily/wishlist-backup` do, and `rehearse.sh` must
+  run it once after the plain install's files are gone.
+- On a host where `/opt/wishlist/current` exists, the installer must not stop, unpack over, or
+  restart the app, or replace the init script.

@@ -682,7 +682,20 @@ def clean_item_payload(data, partial=False):
 # ---------------------------------------------------------------- routes
 @app.get("/healthz")
 def healthz():
-    return "ok"
+    # No login (load_user skips it). ha-deploy compares "commit" with what it deployed.
+    return jsonify(status="ok", commit=deployed_commit())
+
+
+def deployed_commit():
+    """The commit this code was deployed from: the first line of COMMIT beside app.py, which the
+    installer and ha-deploy write. Read on every request, so it is never stale; None when the
+    file is missing or its first line is not a full 40 character SHA."""
+    try:
+        with open(os.path.join(BASE, "COMMIT"), encoding="ascii", errors="replace") as f:
+            line = f.readline(128).strip()
+    except OSError:
+        return None
+    return line if re.fullmatch(r"[0-9a-f]{40}", line) else None
 
 
 @app.get("/")
