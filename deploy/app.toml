@@ -1,0 +1,21 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry, and
+# the household's settings are in /etc/conf.d/wishlist on the host.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "wishlist"
+services = ["wishlist"]
+# The same list as the `apk add` in deploy/setup-wishlist.sh.in (tests/test_release.py compares
+# them): the app runs on Alpine's own gunicorn and Python packages, so a release holds no venv.
+apk_packages = ["python3", "py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "py3-pillow", "ca-certificates", "logrotate"]
+# The database and the photos. Snapshotted before every deploy and put back after a failed one.
+data_dirs = ["/var/lib/wishlist"]
+build = ["sh", "deploy/build.sh"]
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [".github", "CLAUDE.md", "README.md", "deploy/deploy.env.example", "deploy/rehearse.sh", "deploy/setup-wishlist.sh.in", "requirements-dev.txt", "tests", "tools"]
+
+# No migrate: the app creates and migrates its schema when it starts. No [[cron]]: the daily
+# backup runs as root, so it stays the wrapper the installer puts in /etc/periodic/daily.
+[init_scripts]
+wishlist = "deploy/wishlist.initd"

@@ -44,3 +44,13 @@ jobs:
       - run: apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography py3-pillow py3-pytest nodejs
       - uses: actions/checkout@v7
       - run: python3 -m pytest -q
+
+  # Alpine release: deploy/rehearse.sh. The deployer only deploys commits whose checks passed, so
+  # this job is what keeps a broken build script, init script, or installer off the host.
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rehearse adopt, deploy, and rollback
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh

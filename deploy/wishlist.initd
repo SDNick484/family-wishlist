@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# OpenRC service for Family Wish Lists. Installed as /etc/init.d/wishlist by the installer
+# (deploy/setup-wishlist.sh.in) and by ha-deploy's release mode (deploy/app.toml).
+# Every setting comes from /etc/conf.d/wishlist, which OpenRC loads before this file: nothing
+# about a household belongs here.
+name="Family Wish Lists"
+description="Family wish list tracker (Flask + gunicorn)"
+: ${WISHLIST_PORT:=8766}
+# Under ha-deploy's release mode the code is the release that /opt/wishlist/current points at;
+# after a plain install it is in /opt/wishlist itself.
+if [ -e /opt/wishlist/current ]; then
+  wishlist_dir=/opt/wishlist/current
+else
+  wishlist_dir=/opt/wishlist
+fi
+command="/usr/bin/gunicorn"
+command_args="--preload -w 2 -b 0.0.0.0:${WISHLIST_PORT} --chdir ${wishlist_dir} --access-logfile - app:app"
+command_user="wishlist"
+command_background=true
+pidfile="/run/wishlist.pid"
+output_log="/var/log/wishlist.log"
+error_log="/var/log/wishlist.log"
+
+depend() { need net; after firewall; }
+
+start_pre() {
+  # OpenRC only passes exported variables to the service. PERSON_COLORS (default tab colors) is
+  # unset unless /etc/conf.d/wishlist sets it; the installer adds it there.
+  export DATA_DIR=/var/lib/wishlist ADMIN_EMAILS CF_TEAM_DOMAIN CF_AUD LAN_ROLE LAN_NAME ALLOWED_HOSTS SEED_PEOPLE PERSON_COLORS \
+    FEED_TOKEN FEED_PEOPLE
+  checkpath -f -o wishlist -m 0640 /var/log/wishlist.log
+}

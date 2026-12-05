@@ -59,7 +59,9 @@ class TestPayload:
         names = set(tar.getnames())
         assert {"app.py", "backup.py", "static/index.html", "static/app.js", "static/style.css",
                 "static/manifest.json", "static/icon.svg"} <= names
-        assert not [n for n in names if n.split("/")[0] not in ("app.py", "backup.py", "static")]
+        assert "deploy/wishlist.initd" in names   # the installer installs it as /etc/init.d/wishlist
+        assert not [n for n in names if n.split("/")[0] not in ("app.py", "backup.py", "static", "deploy", "COMMIT")]
+        assert [n for n in names if n.startswith("deploy/")] == ["deploy/wishlist.initd"]
         assert not [n for n in names if "__pycache__" in n or n.endswith((".pyc", ".db", ".env"))]
         for member in tar.getmembers():
             assert (member.uid, member.gid, member.mtime) == (0, 0, 0)
@@ -67,7 +69,7 @@ class TestPayload:
 
     def test_embedded_app_matches_the_working_tree(self, tmp_path, monkeypatch):
         tar = unpack(build(tmp_path, monkeypatch, ENV))
-        for name in ("app.py", "backup.py", "static/app.js"):
+        for name in ("app.py", "backup.py", "static/app.js", "deploy/wishlist.initd"):
             with open(os.path.join(ROOT, name), "rb") as f:
                 assert tar.extractfile(name).read() == f.read()
 
@@ -77,7 +79,9 @@ class TestGeneratedScript:
         s = build(tmp_path, monkeypatch, ENV)
         assert 'ADMIN_EMAILS="${ADMIN_EMAILS:-me@example.com}"' in s
         assert 'SEED_PEOPLE="${SEED_PEOPLE:-Pat,Lee}"' in s
-        assert ': ${PERSON_COLORS:="Pat=#112233,Lee|Leigh=#445566"}' in s
+        # new installs get the colors in the conf; an existing conf gets the line added once
+        assert 'PERSON_COLORS="${PERSON_COLORS:-Pat=#112233,Lee|Leigh=#445566}"' in s
+        assert '"${OLD_COLORS:-Pat=#112233,Lee|Leigh=#445566}" >> "$CONF"' in s
         assert not re.search(r"@@[A-Z_]+@@", s)
 
     def test_unix_line_endings_and_shebang(self, tmp_path, monkeypatch):
@@ -136,16 +140,85 @@ class TestEncodingAndNewlines:
         assert b"\r" not in raw and raw.startswith(b"#!/bin/sh\n")
 
 
+class TestCommit:
+    """COMMIT in the payload: what /healthz reports after a plain install."""
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def test_payload_carries_the_commit_file_it_is_given(self):
+        text = f"{self.SHA}\nexample/wishlist\n"
+        b64 = build_installer.payload(text)
+        tar = tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz")
+        member = tar.getmember("COMMIT")
+        assert tar.extractfile(member).read().decode() == text
+        assert (member.uid, member.gid, member.mtime, member.mode) == (0, 0, 0, 0o644)
+        assert b64 == build_installer.payload(text) and b64 != build_installer.payload()
+        assert "COMMIT" not in unpack_names(build_installer.payload())
+
+    def test_not_a_git_checkout_has_no_commit(self, tmp_path):
+        assert build_installer.commit_file(str(tmp_path)) is None
+
+    @pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+    def test_only_a_clean_checkout_gets_a_commit(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("WISHLIST_REPO", raising=False)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+        def git(*args):
+            return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                   "-c", "commit.gpgsign=false", *args], env=env, check=True, capture_output=True, text=True).stdout
+        git("init", "-q")
+        assert build_installer.commit_file(str(tmp_path)) is None      # no commit yet
+        (tmp_path / "app.py").write_text("x = 1\n")
+        git("add", "app.py")
+        git("commit", "-q", "-m", "one")
+        sha = git("rev-parse", "HEAD").strip()
+        assert build_installer.commit_file(str(tmp_path)) == f"{sha}\nSDNick484/family-wishlist\n"
+        monkeypatch.setenv("WISHLIST_REPO", "example/fork")
+        assert build_installer.commit_file(str(tmp_path)) == f"{sha}\nexample/fork\n"
+        (tmp_path / "app.py").write_text("x = 2\n")                    # local change: not that commit
+        assert build_installer.commit_file(str(tmp_path)) is None
+        git("checkout", "-q", "app.py")
+        (tmp_path / "new.txt").write_text("untracked\n")
+        assert build_installer.commit_file(str(tmp_path)) is None
+
+
+def unpack_names(b64):
+    return tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz").getnames()
+
+
 class TestTemplate:
     template = open(os.path.join(ROOT, "deploy", "setup-wishlist.sh.in"), encoding="utf-8").read()
-    exported = re.search(r"^\s*export ((?:.*\\\n)*.*)$", template, re.M).group(1).replace("\\\n", " ").split()
+    initd = open(os.path.join(ROOT, "deploy", "wishlist.initd"), encoding="utf-8").read()
+    exported = re.search(r"^\s*export ((?:.*\\\n)*.*)$", initd, re.M).group(1).replace("\\\n", " ").split()
 
     def test_service_never_overwrites_existing_config_or_data(self):
         assert 'if [ ! -f "$CONF" ]; then' in self.template
         assert not re.search(r"rm -rf [^\n]*(\$DATA_DIR|/var/lib/wishlist)", self.template)
 
     def test_service_runs_unprivileged(self):
-        assert 'command_user="wishlist"' in self.template
+        assert 'command_user="wishlist"' in self.initd
+        # the init script is the tracked file, not one written inline
+        assert 'install -m 755 "$APP_DIR/deploy/wishlist.initd" /etc/init.d/wishlist' in self.template
+        assert "openrc-run" not in self.template
+
+    def test_household_values_reach_the_service_through_the_conf_only(self):
+        assert "@@" not in self.initd
+        assert not re.search(r"PERSON_COLORS:?=", self.initd)        # no default baked into the init script
+        conf = re.search(r'cat > "\$CONF" <<EOF\n(.*?)\nEOF\n', self.template, re.S).group(1)
+        assert 'PERSON_COLORS="${PERSON_COLORS:-@@PERSON_COLORS@@}"' in conf
+        # an existing conf is only ever appended to, and only when the key is missing
+        keep = self.template[self.template.index('echo "==> Keeping existing $CONF"'):self.template.index("# The tracked init script")]
+        assert "if ! grep -q '^PERSON_COLORS=' \"$CONF\"; then" in keep
+        assert '>> "$CONF"' in keep and not re.search(r'[^>]> "\$CONF"', keep)
+
+    def test_release_mode_leaves_the_app_and_the_service_alone(self):
+        t = self.template
+        assert 'if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; fi' in t
+        unpack_at = t.index("base64 -d <<'PAYLOAD_EOF'")
+        guard = t.rindex('if [ "$RELEASE" = 1 ]; then', 0, unpack_at)
+        assert "\nfi\n" not in t[guard:unpack_at]                    # the unpack is in the else branch
+        for line in t.splitlines():
+            if re.search(r"rc-service wishlist (re)?start|/etc/init\.d/wishlist$", line) and not line.lstrip().startswith(("#", "echo", "[ -z", "printf")):
+                assert line.startswith("  "), line                    # inside an `if [ "$RELEASE" ...` block
+        assert 'chown -R root:root "$APP_DIR"\n  chmod 755 "$APP_DIR"' in t
 
     @pytest.mark.parametrize("var", ["ADMIN_EMAILS", "CF_TEAM_DOMAIN", "CF_AUD", "LAN_ROLE", "LAN_NAME",
                                      "SEED_PEOPLE", "PERSON_COLORS", "FEED_TOKEN", "FEED_PEOPLE"])
@@ -181,7 +254,9 @@ class TestTemplate:
         assert ": \"${BACKUP_DIR:=/var/backups/wishlist}\"" in wrapper
         assert ": \"${BACKUP_KEEP:=14}\"" in wrapper
         assert "export DATA_DIR BACKUP_DIR BACKUP_KEEP" in wrapper   # defaults set after `set +a` need exporting
-        assert wrapper.rstrip().endswith("exec python3 /opt/wishlist/backup.py")
+        # the code is in /opt/wishlist/current under ha-deploy's release mode, else in /opt/wishlist
+        assert wrapper.rstrip().endswith('if [ -e /opt/wishlist/current ]; then\n  APP=/opt/wishlist/current\nelse\n'
+                                         '  APP=/opt/wishlist\nfi\nexec python3 "$APP/backup.py"')
         # the folder is private to root; crond comes from the log rotation block, not repeated here
         assert "install -d -m 0700 -o root -g root" in block
         assert "crond" not in re.sub(r"^#.*$", "", block, flags=re.M)

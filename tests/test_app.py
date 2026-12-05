@@ -43,7 +43,9 @@ class TestAccess:
         assert client.c.get("/api/me", environ_base={"REMOTE_ADDR": "8.8.8.8"}).status_code == 403
 
     def test_health_check_is_open(self, client):
-        assert client.c.get("/healthz", environ_base={"REMOTE_ADDR": "8.8.8.8"}).data == b"ok"
+        r = client.c.get("/healthz", environ_base={"REMOTE_ADDR": "8.8.8.8"})
+        assert r.status_code == 200 and r.mimetype == "application/json"
+        assert r.json["status"] == "ok" and "commit" in r.json
 
     def test_security_headers(self, client):
         r = client.lan("get", "/")
