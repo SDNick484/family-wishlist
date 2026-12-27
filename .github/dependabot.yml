@@ -1,10 +1,21 @@
+# Dependabot keeps the pinned action SHAs in .github/workflows/ and the lower bounds in
+# requirements.txt and requirements-dev.txt current. Weekly and grouped: at most one PR per
+# ecosystem on a Monday.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /   # covers requirements.txt and requirements-dev.txt
     schedule:
-      interval: monthly
+      interval: weekly
+      day: monday
+    groups:
+      python:
+        patterns: ["*"]
